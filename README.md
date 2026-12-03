@@ -169,3 +169,19 @@ node serve.mjs 9000     # 换端口
 - **美术**：敌人 / 武器 / 装饰全部字符矩阵像素画，零图片资源
 - **音效**：WebAudio 现场合成，零音频文件；音色参数由可计算的刺耳度检查兜底（频谱重心 ≤1100 Hz、高频能量 ≤18%）
 
+##
+
+<p align="center">
+  <!-- Dynamic Snake with Sakura Colors -->
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/xuanc1120-prog/xuanc1120-prog/output/github-contribution-grid-snake-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/xuanc1120-prog/xuanc1120-prog/output/github-contribution-grid-snake-sakura.svg">
+    <img alt="github contribution grid snake animation" src="https://raw.githubusercontent.com/xuanc1120-prog/xuanc1120-prog/output/github-contribution-grid-snake-sakura.svg">
+  </picture>
+</p>
+
+<br/>
+
+<div align="center">
+  <i><img src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f338.png" alt="Cherry Blossom" width="15" height="15" /> 保持探索，持续创造。 <img src="https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f343.png" alt="Leaf" width="15" height="15" /></i>
+</div>
