@@ -136,6 +136,8 @@ New-Item -ItemType Directory -Force $srcStage | Out-Null
 
 $include = @(
   "src", "scripts", "test",
+  # README 里引用的截图（docs/shots/*.png）必须一起走，否则 clone 后图全是叉
+  "docs",
   "index.html", "package.json", "package-lock.json",
   "tsconfig.json", "vite.config.ts", "postcss.config.js", "tailwind.config.js",
   "README.md", "DESIGN_AUDIT.md", ".gitignore"
