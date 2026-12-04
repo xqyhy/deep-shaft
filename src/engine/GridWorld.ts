@@ -238,69 +238,95 @@ export class GridWorld {
       this.dirtVariant[i] = Math.floor(rand() * 4);
     }
 
-    // 1. Border bedrock (4 cells = 16px) + floor-specific initial rock density
+    // 1. Border bedrock (4 cells = 16px) + macro-scale coherent cave rock generation
+    // Seed on a coarse 4x4 grid so cave walls & galleries form chunky organic cliffs (12-40 cells)
+    // instead of 2-5 cell spongy Swiss-cheese crumbs, then smooth with separable 5x5 passes.
     const fillChance =
-      floor === 2 ? 0.45 : floor === 3 ? 0.5 : floor === 4 ? 0.52 : floor === 5 ? 0.54 : 0.48;
+      floor === 2 ? 0.44 : floor === 3 ? 0.47 : floor === 4 ? 0.48 : floor === 5 ? 0.50 : 0.46;
+    const coarseScale = 4;
+    const cw = Math.ceil(this.width / coarseScale);
+    const ch = Math.ceil(this.height / coarseScale);
+    const coarse = new Uint8Array(cw * ch);
+    const coarseBuf = new Uint8Array(cw * ch);
+    for (let cy = 0; cy < ch; cy++) {
+      for (let cx = 0; cx < cw; cx++) {
+        if (cx === 0 || cx === cw - 1 || cy === 0 || cy === ch - 1) {
+          coarse[cy * cw + cx] = 1;
+        } else {
+          coarse[cy * cw + cx] = rand() < fillChance ? 1 : 0;
+        }
+      }
+    }
+    for (let iter = 0; iter < 4; iter++) {
+      coarseBuf.set(coarse);
+      for (let cy = 1; cy < ch - 1; cy++) {
+        for (let cx = 1; cx < cw - 1; cx++) {
+          let n = 0;
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              if (dx === 0 && dy === 0) continue;
+              if (coarse[(cy + dy) * cw + (cx + dx)]) n++;
+            }
+          }
+          const idx = cy * cw + cx;
+          if (n >= 5) coarseBuf[idx] = 1;
+          else if (n <= 3) coarseBuf[idx] = 0;
+        }
+      }
+      coarse.set(coarseBuf);
+    }
+
+    // Upsample coarse cave mask with subtle organic edge wobble
+    const warpPhase = (this.seed & 1023) * 0.01 + floor * 1.7;
     for (let y = 0; y < this.height; y++) {
+      const wyOff = Math.sin(y * 0.065 + warpPhase) * 2.2;
       for (let x = 0; x < this.width; x++) {
         if (x < 4 || x >= this.width - 4 || y < 4 || y >= this.height - 4) {
           this.cells[this.idx(x, y)] = Material.BEDROCK;
         } else {
-          this.cells[this.idx(x, y)] = rand() < fillChance ? Material.DIRT : Material.EMPTY;
+          const wxOff = Math.cos(x * 0.055 + warpPhase * 1.3) * 2.2;
+          const sx = Math.max(1, Math.min(cw - 2, Math.floor((x + wyOff) / coarseScale)));
+          const sy = Math.max(1, Math.min(ch - 2, Math.floor((y + wxOff) / coarseScale)));
+          this.cells[this.idx(x, y)] = coarse[sy * cw + sx] ? Material.DIRT : Material.EMPTY;
         }
       }
     }
 
-    // 2. Cellular automata smoothing (5 rounds for organic 4px cave contours)
+    // 2. Separable 5x5 radius-2 smoothing (2 rounds) for clean curved cave contours without tiny wisps
+    const hSum = new Uint8Array(this.cells.length);
     const buffer = new Uint8Array(this.cells.length);
-    for (let iter = 0; iter < 5; iter++) {
+    for (let iter = 0; iter < 2; iter++) {
+      hSum.fill(0);
+      for (let y = 2; y < this.height - 2; y++) {
+        const row = y * this.width;
+        let run = 0;
+        for (let x = 0; x < 5; x++) {
+          const m = this.cells[row + x];
+          if (m === Material.DIRT || m === Material.BEDROCK) run++;
+        }
+        hSum[row + 2] = run;
+        for (let x = 3; x < this.width - 2; x++) {
+          const addM = this.cells[row + x + 2];
+          const subM = this.cells[row + x - 3];
+          if (addM === Material.DIRT || addM === Material.BEDROCK) run++;
+          if (subM === Material.DIRT || subM === Material.BEDROCK) run--;
+          hSum[row + x] = run;
+        }
+      }
       buffer.set(this.cells);
       for (let y = 4; y < this.height - 4; y++) {
+        const r0 = (y - 2) * this.width;
+        const r1 = (y - 1) * this.width;
+        const r2 = y * this.width;
+        const r3 = (y + 1) * this.width;
+        const r4 = (y + 2) * this.width;
         for (let x = 4; x < this.width - 4; x++) {
-          let solidNeighbors = 0;
-          for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-              if (dx === 0 && dy === 0) continue;
-              const nm = this.cells[(y + dy) * this.width + (x + dx)];
-              if (nm === Material.DIRT || nm === Material.BEDROCK) {
-                solidNeighbors++;
-              }
-            }
-          }
-          const i = y * this.width + x;
-          if (solidNeighbors >= 5) {
-            buffer[i] = Material.DIRT;
-          } else if (solidNeighbors <= 3) {
-            buffer[i] = Material.EMPTY;
-          }
+          const solidN = hSum[r0 + x] + hSum[r1 + x] + hSum[r2 + x] + hSum[r3 + x] + hSum[r4 + x];
+          if (solidN >= 14) buffer[r2 + x] = Material.DIRT;
+          else if (solidN <= 10) buffer[r2 + x] = Material.EMPTY;
         }
       }
       this.cells.set(buffer);
-    }
-
-    // 2.4 矿脉层理：每 26~40 行一条水平矿带，把随机噪点变成"有走向"的岩层
-    {
-      const randVein = mulberry32(this.seed + floor * 313);
-      let y = 8;
-      while (y < this.height - 8) {
-        const bandH = 2 + Math.floor(randVein() * 3);
-        const offset = Math.floor(randVein() * 14) - 7;
-        for (let dy = 0; dy < bandH; dy++) {
-          const gy2 = y + dy;
-          if (gy2 < 5 || gy2 >= this.height - 5) continue;
-          for (let x = 5; x < this.width - 5; x++) {
-            /* 用正弦扰动让矿带起伏，而不是笔直一条 */
-            const wave = Math.round(Math.sin(x * 0.05 + offset) * 2);
-            const gy3 = gy2 + wave;
-            if (gy3 < 5 || gy3 >= this.height - 5) continue;
-            const i2 = this.idx(x, gy3);
-            if (this.cells[i2] === Material.EMPTY && randVein() < 0.72) {
-              this.cells[i2] = Material.DIRT;
-            }
-          }
-        }
-        y += 26 + Math.floor(randVein() * 15);
-      }
     }
 
     // 2.45 房间-走廊：用 BSP 切出结构化的厅室，再用走廊连起来。
@@ -506,51 +532,63 @@ export class GridWorld {
        传送门挂到离它最远的另一栋，密室入口挂到第三栋。 */
     this.anchorEndpoints(floor);
 
-    // Carve safe spawn chamber with flat floor (skip ceiling overwrite on Floor 1 open sky)
+    // Carve safe spawn chamber with flat floor (skip ceiling overwrite on Floor 1 open sky or inside buildings)
     if (floor !== 1) {
-      this.carveBox(this.spawnCell.x - 26, this.spawnCell.y - 14, this.spawnCell.x + 26, this.spawnCell.y + 10);
-      for (let x = this.spawnCell.x - 22; x <= this.spawnCell.x + 22; x++) {
-        for (let dy = 11; dy <= 14; dy++) {
-          if (this.inBounds(x, this.spawnCell.y + dy)) {
-            this.cells[this.idx(x, this.spawnCell.y + dy)] = Material.DIRT;
+      if (!this.isInsideBuilding(this.spawnCell.x, this.spawnCell.y, 4)) {
+        this.carveBox(this.spawnCell.x - 26, this.spawnCell.y - 14, this.spawnCell.x + 26, this.spawnCell.y + 10);
+        for (let x = this.spawnCell.x - 22; x <= this.spawnCell.x + 22; x++) {
+          for (let dy = 11; dy <= 14; dy++) {
+            if (this.inBounds(x, this.spawnCell.y + dy)) {
+              this.cells[this.idx(x, this.spawnCell.y + dy)] = Material.DIRT;
+            }
           }
         }
+      } else {
+        this.carveBox(this.spawnCell.x - 3, this.spawnCell.y - 6, this.spawnCell.x + 3, this.spawnCell.y);
       }
     }
 
-    // Carve portal chamber (floor 3 arena already carved above)
-    if (floor !== 3) {
+    // Carve portal chamber (floor 3 arena already carved above; preserve building silhouettes)
+    if (floor !== 3 && !this.isInsideBuilding(this.portalCell.x, this.portalCell.y, 4)) {
       this.carveBox(
         this.portalCell.x - 24,
         this.portalCell.y - 14,
         this.portalCell.x + 24,
         this.portalCell.y + 10
       );
-    }
-    for (let x = this.portalCell.x - 20; x <= this.portalCell.x + 20; x++) {
-      for (let dy = 11; dy <= 13; dy++) {
-        if (this.inBounds(x, this.portalCell.y + dy) && this.portalCell.y + dy < this.height - 4) {
-          this.cells[this.idx(x, this.portalCell.y + dy)] = Material.DIRT;
+      for (let x = this.portalCell.x - 20; x <= this.portalCell.x + 20; x++) {
+        for (let dy = 11; dy <= 13; dy++) {
+          if (this.inBounds(x, this.portalCell.y + dy) && this.portalCell.y + dy < this.height - 4) {
+            this.cells[this.idx(x, this.portalCell.y + dy)] = Material.DIRT;
+          }
+        }
+      }
+    } else if (floor !== 3) {
+      this.carveBox(this.portalCell.x - 4, this.portalCell.y - 7, this.portalCell.x + 4, this.portalCell.y);
+    } else {
+      for (let x = this.portalCell.x - 20; x <= this.portalCell.x + 20; x++) {
+        for (let dy = 11; dy <= 13; dy++) {
+          if (this.inBounds(x, this.portalCell.y + dy) && this.portalCell.y + dy < this.height - 4) {
+            this.cells[this.idx(x, this.portalCell.y + dy)] = Material.DIRT;
+          }
         }
       }
     }
 
     // 3. Verify connectivity via BFS; if disconnected, carve wide corridor (>= 14 cells = 56px)
     if (!this.isConnected(this.spawnCell.x, this.spawnCell.y, this.portalCell.x, this.portalCell.y)) {
-      /* 这条走廊的唯一职责是"让人能走过去"，所以两件事都要对：
-           · 宽：半径 7.5 → 15 格净高，穿建筑也不许退回 1（那样只有 3 格，
-             玩家碰撞盒 6 格高，等于修了一条谁都过不去的路）；
-           · 绕：直接复用下行者那套粗网格 A*，从建筑旁边绕过去而不是犁过去
-             （否则宫殿地板会被挖穿，剪影直接报 NO_FLOOR）。
-         A* 找不到路时退回旧的直线挖掘 —— 连通性优先于观感。 */
-      const route = this.routeAroundBuildings(
-        { x: this.spawnCell.x, y: this.spawnCell.y },
-        { x: this.portalCell.x, y: this.portalCell.y },
-        9
-      );
+      const startOut = this.stepOutsideBuildings(this.spawnCell) ?? this.spawnCell;
+      const endOut = this.stepOutsideBuildings(this.portalCell) ?? this.portalCell;
+      const route = this.routeAroundBuildings(startOut, endOut, 9);
       if (route && route.length > 1) {
+        if (startOut !== this.spawnCell) {
+          this.carveCorridor(this.spawnCell.x, this.spawnCell.y, startOut.x, startOut.y, 4.5, 3);
+        }
         for (let i = 1; i < route.length; i++) {
           this.carveCorridor(route[i - 1].x, route[i - 1].y, route[i].x, route[i].y, 7.5, 3);
+        }
+        if (endOut !== this.portalCell) {
+          this.carveCorridor(endOut.x, endOut.y, this.portalCell.x, this.portalCell.y, 4.5, 3);
         }
       } else {
         this.carveCorridor(
@@ -1016,10 +1054,50 @@ export class GridWorld {
           }
         }
       }
-      /* 保留条件：小到像岩缝，或贴着地图边缘（当作天然开口） */
+      /* 所有不可达的孤立空腔（含零碎小孔洞）统一填回岩体，消除岩壁上的蜂窝噪点 */
       const nearEdge = x0 <= 6 || y0 <= 6 || x1 >= this.width - 7 || y1 >= this.height - 7;
-      if (pocket.length >= 40 && !nearEdge) {
+      if (!nearEdge) {
         for (const idx of pocket) this.cells[idx] = Material.DIRT;
+      }
+    }
+
+    /* 清理悬浮在空腔里的零碎泥土残渣（< 18 格孤立 DIRT，不碰建筑砖石与基岩） */
+    seen.fill(0);
+    for (let i = 0; i < size; i++) {
+      if (seen[i] || this.cells[i] !== Material.DIRT) continue;
+      pocket.length = 0;
+      let h2 = 0;
+      let t2 = 0;
+      queue[t2++] = i;
+      seen[i] = 1;
+      let touchesOtherSolid = false;
+      while (h2 < t2) {
+        const cur = queue[h2++];
+        pocket.push(cur);
+        const cx = cur % this.width;
+        const cy = (cur - cx) / this.width;
+        if (cx <= 5 || cy <= 5 || cx >= this.width - 6 || cy >= this.height - 6) touchesOtherSolid = true;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = cx + dx;
+            const ny = cy + dy;
+            if (nx < 1 || nx >= this.width - 1 || ny < 1 || ny >= this.height - 1) continue;
+            const ni = ny * this.width + nx;
+            const nm = this.cells[ni];
+            if (nm === Material.DIRT) {
+              if (!seen[ni]) {
+                seen[ni] = 1;
+                queue[t2++] = ni;
+              }
+            } else if (nm === Material.BRICK || nm === Material.RUIN_STONE || nm === Material.WOOD || nm === Material.BEDROCK) {
+              touchesOtherSolid = true;
+            }
+          }
+        }
+      }
+      if (!touchesOtherSolid && pocket.length < 18) {
+        for (const idx of pocket) this.cells[idx] = Material.EMPTY;
       }
     }
   }
@@ -1752,9 +1830,12 @@ export class GridWorld {
       const p = simplified[simplified.length - 1];
       const c = pts[i];
       const n = pts[i + 1];
-      const sameX = Math.abs(c.x - p.x) <= S && Math.abs(n.x - c.x) <= S;
-      const sameY = Math.abs(c.y - p.y) <= S && Math.abs(n.y - c.y) <= S;
-      if (sameX || sameY) continue;
+      const dx1 = c.x - p.x;
+      const dy1 = c.y - p.y;
+      const dx2 = n.x - c.x;
+      const dy2 = n.y - c.y;
+      const collinear = dx1 * dy2 === dy1 * dx2 && dx1 * dx2 + dy1 * dy2 >= 0;
+      if (collinear) continue;
       simplified.push(c);
     }
     simplified.push(pts[pts.length - 1]);

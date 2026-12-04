@@ -8,6 +8,11 @@ export const WORLD_WIDTH = GRID_WIDTH * CELL_SIZE; // 4096
 export const WORLD_HEIGHT = GRID_HEIGHT * CELL_SIZE; // 2560
 export const VIEWPORT_WIDTH = 1280;
 export const VIEWPORT_HEIGHT = 800;
+/* 世界镜头倍率：画布保持 1280×800（配 HiDPI 清晰渲染 UI/文字/雷达），
+   游戏世界按 1.5× 拉近视角呈现（可见 853×533 世界像素，2px 精雕像素 = 精确 3px）。 */
+export const WORLD_ZOOM = 1.5;
+export const WORLD_VIEW_WIDTH = VIEWPORT_WIDTH / WORLD_ZOOM;
+export const WORLD_VIEW_HEIGHT = VIEWPORT_HEIGHT / WORLD_ZOOM;
 /* 地图/关卡配置：楼层数的唯一来源。
    之前 MAX_FLOORS 是散落的魔法数字 6，改层数要同时动 UI、生成、结算三处。
    现在只改这里。（任务清单里写的是"默认 5"，本作实际是 6 层，保持 6。） */

@@ -64,7 +64,10 @@ import {
   WeaponInstance,
   WeaponMod,
   WORLD_HEIGHT,
+  WORLD_VIEW_HEIGHT,
+  WORLD_VIEW_WIDTH,
   WORLD_WIDTH,
+  WORLD_ZOOM,
   WorldProp,
 } from './types';
 import { compileSlots } from './WeaponCompiler';
@@ -422,37 +425,37 @@ export class GameEngine {
   handleMouseMove(screenX: number, screenY: number): void {
     this.screenAimX = Math.max(0, Math.min(VIEWPORT_WIDTH, screenX));
     this.screenAimY = Math.max(0, Math.min(VIEWPORT_HEIGHT, screenY));
-    this.aimX = Math.max(0, Math.min(WORLD_WIDTH, this.camX + this.screenAimX));
-    this.aimY = Math.max(0, Math.min(WORLD_HEIGHT, this.camY + this.screenAimY));
+    this.aimX = Math.max(0, Math.min(WORLD_WIDTH, this.camX + this.screenAimX / WORLD_ZOOM));
+    this.aimY = Math.max(0, Math.min(WORLD_HEIGHT, this.camY + this.screenAimY / WORLD_ZOOM));
   }
 
   private snapCameraToPlayer(): void {
-    const maxCamX = Math.max(0, WORLD_WIDTH - VIEWPORT_WIDTH);
-    const maxCamY = Math.max(0, WORLD_HEIGHT - VIEWPORT_HEIGHT);
-    const targetX = this.player.x + this.player.width * 0.5 - VIEWPORT_WIDTH * 0.5;
-    const targetY = this.player.y + this.player.height * 0.5 - VIEWPORT_HEIGHT * 0.5;
+    const maxCamX = Math.max(0, WORLD_WIDTH - WORLD_VIEW_WIDTH);
+    const maxCamY = Math.max(0, WORLD_HEIGHT - WORLD_VIEW_HEIGHT);
+    const targetX = this.player.x + this.player.width * 0.5 - WORLD_VIEW_WIDTH * 0.5;
+    const targetY = this.player.y + this.player.height * 0.5 - WORLD_VIEW_HEIGHT * 0.5;
     this.camX = Math.max(0, Math.min(maxCamX, targetX));
     this.camY = Math.max(0, Math.min(maxCamY, targetY));
-    this.aimX = Math.max(0, Math.min(WORLD_WIDTH, this.camX + this.screenAimX));
-    this.aimY = Math.max(0, Math.min(WORLD_HEIGHT, this.camY + this.screenAimY));
+    this.aimX = Math.max(0, Math.min(WORLD_WIDTH, this.camX + this.screenAimX / WORLD_ZOOM));
+    this.aimY = Math.max(0, Math.min(WORLD_HEIGHT, this.camY + this.screenAimY / WORLD_ZOOM));
   }
 
   private updateCamera(dt: number): void {
-    const maxCamX = Math.max(0, WORLD_WIDTH - VIEWPORT_WIDTH);
-    const maxCamY = Math.max(0, WORLD_HEIGHT - VIEWPORT_HEIGHT);
+    const maxCamX = Math.max(0, WORLD_WIDTH - WORLD_VIEW_WIDTH);
+    const maxCamY = Math.max(0, WORLD_HEIGHT - WORLD_VIEW_HEIGHT);
     const targetX = Math.max(
       0,
-      Math.min(maxCamX, this.player.x + this.player.width * 0.5 - VIEWPORT_WIDTH * 0.5)
+      Math.min(maxCamX, this.player.x + this.player.width * 0.5 - WORLD_VIEW_WIDTH * 0.5)
     );
     const targetY = Math.max(
       0,
-      Math.min(maxCamY, this.player.y + this.player.height * 0.5 - VIEWPORT_HEIGHT * 0.5)
+      Math.min(maxCamY, this.player.y + this.player.height * 0.5 - WORLD_VIEW_HEIGHT * 0.5)
     );
     const smooth = 1 - Math.exp(-10 * dt);
     this.camX += (targetX - this.camX) * smooth;
     this.camY += (targetY - this.camY) * smooth;
-    this.aimX = Math.max(0, Math.min(WORLD_WIDTH, this.camX + this.screenAimX));
-    this.aimY = Math.max(0, Math.min(WORLD_HEIGHT, this.camY + this.screenAimY));
+    this.aimX = Math.max(0, Math.min(WORLD_WIDTH, this.camX + this.screenAimX / WORLD_ZOOM));
+    this.aimY = Math.max(0, Math.min(WORLD_HEIGHT, this.camY + this.screenAimY / WORLD_ZOOM));
   }
 
   handleMouseDown(button: number): void {

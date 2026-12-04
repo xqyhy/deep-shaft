@@ -1,5 +1,4 @@
 import { enemySprite, PROCEDURAL_ENEMIES, SPRITE_SCALE } from '../data/enemySprites';
-import { floorStyle, SurfaceFamily } from '../data/floorStyle';
 import { drawWeaponSprite, WEAPON_SPRITES } from '../data/weaponSprites';
 import { DECOR_PALETTE, DecorSprite, decorCharAt, decorSize, LIGHT_DECOR } from './Decor';
 import { GridWorld } from './GridWorld';
@@ -16,7 +15,10 @@ import {
   VIEWPORT_HEIGHT,
   VIEWPORT_WIDTH,
   WORLD_HEIGHT,
+  WORLD_VIEW_HEIGHT,
+  WORLD_VIEW_WIDTH,
   WORLD_WIDTH,
+  WORLD_ZOOM,
   WorldProp,
 } from './types';
 
@@ -77,92 +79,371 @@ export interface RenderState {
   time: number;
 }
 
-/* 每层四档泥土色：从亮面到暗面，靠明度差造出层理，而不是靠噪点。 */
-const FLOOR_DIRT_PALETTES: Record<number, readonly [number, number, number][]> = {
-  // 1 渗水油矿：暖褐砂岩，带一点锈
-  1: [[124, 96, 68], [104, 78, 54], [86, 63, 43], [62, 45, 31]],
-  // 2 腐蚀毒沼：苔绿岩，酸蚀过的暗边
-  2: [[74, 104, 78], [58, 84, 62], [44, 65, 48], [30, 46, 34]],
-  // 3 熔岩地心：玄武岩 + 铁锈
-  3: [[104, 62, 52], [82, 46, 40], [62, 34, 30], [42, 22, 20]],
-  // 4 水晶穹顶：冷青灰
-  4: [[96, 120, 134], [74, 96, 110], [54, 72, 84], [36, 50, 60]],
-  // 5 机械废都：氧化钢
-  5: [[110, 112, 118], [86, 88, 96], [64, 66, 74], [44, 46, 52]],
-  // 6 深渊核心：紫灰
-  6: [[104, 86, 126], [82, 66, 102], [60, 48, 76], [40, 32, 52]],
+interface BiomeVisual {
+  bgGrad: [string, string, string];
+  farSil: string;
+  midSil: string;
+  ambientLight: [number, number, number];
+  /* 6 阶岩体色带：[0]受光表壳 [1]上层岩 [2]主岩层 [3]暗部岩 [4]深核 [5]最暗外轮廓 */
+  rockPal: readonly [number, number, number][];
+  crustAccent: [number, number, number];
+  oreColor: [number, number, number];
+  brickHi: [number, number, number];
+  brickMid: [number, number, number];
+  brickLo: [number, number, number];
+  brickMortar: [number, number, number];
+  backWall: [number, number, number];
+  backWallHi: [number, number, number];
+  backWallLo: [number, number, number];
+  alcoveBg: [number, number, number];
+  timberHi: [number, number, number];
+  timberMid: [number, number, number];
+  timberLo: [number, number, number];
+  lampRgb: [number, number, number];
+  lampHex: string;
+  shaftRgb: [number, number, number];
+  bannerColor: string;
+  bannerTrim: string;
+  moteColor: string;
+}
+
+/* ── 六层地貌统一美术色表 ─────────────────────────────────────────
+   全部按 2px 统一像素美术精度设计：岩层色阶 + 顶面风化壳 + 嵌入式矿脉 +
+   斜角砌体砖 + 室内暗砖背墙 + 2D 动态光影环境底色。 */
+const BIOME_VISUALS: Record<number, BiomeVisual> = {
+  // 1 渗水油矿：暖褐砂岩 + 潮苔表壳 + 黄铁矿脉 + 暖木矿构
+  1: {
+    bgGrad: ['#08101d', '#101826', '#1c1510'],
+    farSil: '#141d2b',
+    midSil: '#1c2330',
+    ambientLight: [148, 156, 176],
+    rockPal: [
+      [178, 138, 94],
+      [146, 108, 72],
+      [114, 82, 56],
+      [86, 62, 46],
+      [60, 44, 38],
+      [28, 22, 24],
+    ],
+    crustAccent: [108, 132, 74],
+    oreColor: [242, 188, 80],
+    brickHi: [192, 152, 114],
+    brickMid: [148, 112, 82],
+    brickLo: [104, 76, 56],
+    brickMortar: [52, 38, 32],
+    backWall: [36, 32, 36],
+    backWallHi: [48, 42, 46],
+    backWallLo: [22, 19, 24],
+    alcoveBg: [13, 15, 22],
+    timberHi: [148, 100, 58],
+    timberMid: [110, 72, 42],
+    timberLo: [64, 42, 26],
+    lampRgb: [255, 180, 66],
+    lampHex: '#ffb442',
+    shaftRgb: [255, 206, 114],
+    bannerColor: '#8c2d2d',
+    bannerTrim: '#d99b38',
+    moteColor: 'rgba(255, 198, 104, 0.36)',
+  },
+  // 2 腐蚀毒沼：苔绿青岩 + 荧光苔藓 + 酸晶矿脉 + 湿冷古砖
+  2: {
+    bgGrad: ['#061312', '#0b1e17', '#102419'],
+    farSil: '#0f251d',
+    midSil: '#153125',
+    ambientLight: [134, 162, 148],
+    rockPal: [
+      [116, 156, 118],
+      [88, 124, 94],
+      [66, 94, 74],
+      [48, 70, 56],
+      [34, 50, 44],
+      [16, 24, 22],
+    ],
+    crustAccent: [132, 212, 92],
+    oreColor: [148, 245, 102],
+    brickHi: [132, 156, 132],
+    brickMid: [96, 116, 98],
+    brickLo: [64, 82, 68],
+    brickMortar: [30, 42, 34],
+    backWall: [24, 36, 32],
+    backWallHi: [34, 48, 42],
+    backWallLo: [15, 22, 20],
+    alcoveBg: [10, 18, 16],
+    timberHi: [118, 108, 76],
+    timberMid: [86, 78, 54],
+    timberLo: [50, 46, 34],
+    lampRgb: [184, 242, 118],
+    lampHex: '#b8f276',
+    shaftRgb: [156, 232, 138],
+    bannerColor: '#2d5c40',
+    bannerTrim: '#a3e635',
+    moteColor: 'rgba(138, 232, 114, 0.36)',
+  },
+  // 3 熔岩地心：玄武岩 + 灼热矿渣表壳 + 橙红余烬矿脉
+  3: {
+    bgGrad: ['#16080b', '#260e0e', '#38130c'],
+    farSil: '#240f12',
+    midSil: '#311515',
+    ambientLight: [162, 124, 126],
+    rockPal: [
+      [172, 98, 78],
+      [138, 76, 64],
+      [104, 58, 54],
+      [78, 44, 46],
+      [56, 32, 36],
+      [24, 14, 18],
+    ],
+    crustAccent: [226, 102, 52],
+    oreColor: [255, 142, 54],
+    brickHi: [176, 112, 88],
+    brickMid: [132, 80, 66],
+    brickLo: [92, 54, 48],
+    brickMortar: [46, 26, 26],
+    backWall: [40, 24, 26],
+    backWallHi: [54, 32, 34],
+    backWallLo: [24, 14, 16],
+    alcoveBg: [18, 9, 12],
+    timberHi: [136, 78, 54],
+    timberMid: [96, 54, 40],
+    timberLo: [58, 30, 24],
+    lampRgb: [255, 122, 56],
+    lampHex: '#ff7a38',
+    shaftRgb: [255, 146, 76],
+    bannerColor: '#662028',
+    bannerTrim: '#f59e0b',
+    moteColor: 'rgba(255, 128, 62, 0.42)',
+  },
+  // 4 水晶穹顶：冷青板岩 + 冰霜晶壳 + 冰青晶脉
+  4: {
+    bgGrad: ['#061320', '#0a1e2e', '#102838'],
+    farSil: '#0e2536',
+    midSil: '#143246',
+    ambientLight: [134, 160, 178],
+    rockPal: [
+      [140, 170, 186],
+      [108, 136, 152],
+      [80, 104, 120],
+      [58, 78, 92],
+      [40, 56, 68],
+      [18, 26, 36],
+    ],
+    crustAccent: [118, 224, 242],
+    oreColor: [110, 238, 255],
+    brickHi: [148, 182, 198],
+    brickMid: [108, 138, 154],
+    brickLo: [74, 98, 114],
+    brickMortar: [30, 44, 54],
+    backWall: [22, 36, 46],
+    backWallHi: [32, 50, 62],
+    backWallLo: [14, 24, 32],
+    alcoveBg: [9, 18, 26],
+    timberHi: [112, 128, 138],
+    timberMid: [82, 94, 104],
+    timberLo: [48, 56, 66],
+    lampRgb: [106, 232, 248],
+    lampHex: '#6ae8f8',
+    shaftRgb: [128, 228, 246],
+    bannerColor: '#1d4d68',
+    bannerTrim: '#67e8f9',
+    moteColor: 'rgba(104, 226, 245, 0.36)',
+  },
+  // 5 机械废都：氧化钢灰岩 + 铁锈壳 + 铜铆钉与工业钢板
+  5: {
+    bgGrad: ['#0a0f16', '#121a24', '#19202a'],
+    farSil: '#16202c',
+    midSil: '#202c3a',
+    ambientLight: [146, 154, 168],
+    rockPal: [
+      [154, 158, 166],
+      [120, 124, 134],
+      [90, 94, 104],
+      [68, 72, 82],
+      [48, 52, 60],
+      [22, 24, 30],
+    ],
+    crustAccent: [164, 92, 52],
+    oreColor: [232, 174, 86],
+    brickHi: [158, 170, 184],
+    brickMid: [118, 128, 142],
+    brickLo: [80, 88, 100],
+    brickMortar: [34, 40, 48],
+    backWall: [28, 34, 42],
+    backWallHi: [40, 48, 58],
+    backWallLo: [18, 22, 28],
+    alcoveBg: [12, 16, 22],
+    timberHi: [132, 114, 92],
+    timberMid: [96, 82, 66],
+    timberLo: [58, 48, 40],
+    lampRgb: [255, 208, 116],
+    lampHex: '#ffd074',
+    shaftRgb: [224, 236, 248],
+    bannerColor: '#6e3428',
+    bannerTrim: '#eab308',
+    moteColor: 'rgba(196, 212, 228, 0.30)',
+  },
+  // 6 深渊核心：深紫曜石 + 虚空晶壳 + 紫晶脉 + 秘法冷光
+  6: {
+    bgGrad: ['#090614', '#130d24', '#1d1233'],
+    farSil: '#161028',
+    midSil: '#1f1636',
+    ambientLight: [142, 130, 178],
+    rockPal: [
+      [158, 132, 188],
+      [124, 102, 154],
+      [94, 76, 118],
+      [70, 56, 90],
+      [50, 40, 68],
+      [22, 16, 34],
+    ],
+    crustAccent: [112, 216, 236],
+    oreColor: [188, 142, 255],
+    brickHi: [148, 128, 178],
+    brickMid: [108, 90, 136],
+    brickLo: [74, 60, 98],
+    brickMortar: [36, 28, 50],
+    backWall: [28, 23, 42],
+    backWallHi: [40, 33, 58],
+    backWallLo: [18, 14, 28],
+    alcoveBg: [11, 8, 20],
+    timberHi: [110, 98, 134],
+    timberMid: [78, 68, 98],
+    timberLo: [46, 40, 62],
+    lampRgb: [174, 136, 255],
+    lampHex: '#ae88ff',
+    shaftRgb: [136, 202, 255],
+    bannerColor: '#3f1e6c',
+    bannerTrim: '#67e8f9',
+    moteColor: 'rgba(182, 146, 255, 0.38)',
+  },
 };
 
-/* ── 材料家族配色（v20 环境适配）──────────────────────────────
-   同一 Material 在不同层显示成不同材质：砖在 1 层是暖陶、在 5 层是冷钢板。
-   只有色相与明度变，物理身份不变（燃烧/腐蚀/导电规则完全按 Material 判定）。
-   每族四档：[砖/砌块, 砖缝/暗部, 木/暖件, 金属/亮件] */
-const SURFACE_PALETTES: Record<
-  SurfaceFamily,
-  { brick: [number, number, number]; mortar: [number, number, number]; wood: [number, number, number]; metal: [number, number, number] }
-> = {
-  timber: {
-    brick: [176, 138, 104],
-    mortar: [36, 30, 24],
-    wood: [132, 92, 52],
-    metal: [150, 156, 162],
-  },
-  mossy_brick: {
-    brick: [112, 132, 112],
-    mortar: [26, 34, 28],
-    wood: [96, 88, 62],
-    metal: [128, 142, 134],
-  },
-  scorched: {
-    brick: [150, 96, 78],
-    mortar: [28, 20, 18],
-    wood: [104, 66, 44],
-    metal: [156, 128, 112],
-  },
-  crystal: {
-    brick: [118, 148, 164],
-    mortar: [22, 34, 42],
-    wood: [92, 104, 112],
-    metal: [168, 206, 218],
-  },
-  steel: {
-    brick: [124, 134, 148],
-    mortar: [24, 28, 34],
-    wood: [110, 96, 78],
-    metal: [178, 190, 202],
-  },
-  void: {
-    brick: [120, 100, 146],
-    mortar: [22, 18, 30],
-    wood: [86, 74, 96],
-    metal: [164, 148, 190],
-  },
+/* 4×4 Bayer 像素抖动矩阵：岩体深浅分层产生手绘像素过渡，无平涂断层 */
+const BAYER4: readonly (readonly number[])[] = [
+  [0, 8, 2, 10],
+  [12, 4, 14, 6],
+  [3, 11, 1, 9],
+  [15, 7, 13, 5],
+];
+
+/* 精雕矿工外骨骼主角像素矩阵（12×14 像素，原生朝左；向右瞄准时水平翻转） */
+const EXO_MINER_ROWS: readonly string[] = [
+  '...444444...',
+  '..4yyyyyy4..',
+  '.4w4y44yy4..',
+  '.44bbbb4y4..',
+  '..4bbbb444..',
+  '..44444444..',
+  '.40222220a4.',
+  '.4022a220a4.',
+  '.4022222004.',
+  '..41111144..',
+  '..4114114...',
+  '..4114114...',
+  '..4004004...',
+  '..444.444...',
+];
+const EXO_MINER_PAL: Record<string, string> = {
+  '4': '#090c12',
+  y: '#eab308',
+  w: '#fef9c3',
+  b: '#38bdf8',
+  '2': '#cbd5e1',
+  '0': '#64748b',
+  '1': '#475569',
+  a: '#f97316',
+};
+const EXO_MINER_HURT_PAL: Record<string, string> = {
+  '4': '#2a080c',
+  y: '#fca5a5',
+  w: '#ffffff',
+  b: '#fecaca',
+  '2': '#f87171',
+  '0': '#dc2626',
+  '1': '#991b1b',
+  a: '#fef08a',
 };
 
-const FLOOR_BG_GRADIENTS: Record<number, [string, string]> = {
-  1: ['#0b1220', '#171008'],
-  2: ['#071614', '#0c1c12'],
-  3: ['#1a0a0c', '#2b0d09'],
-  4: ['#061420', '#0a1c26'],
-  5: ['#0a0e14', '#111820'],
-  6: ['#0d0818', '#160c24'],
+/* 精雕下行者像素矩阵（12×16） */
+const DESCENDER_ROWS: readonly string[] = [
+  '....4444....',
+  '...411114...',
+  '..4c100114..',
+  '..4c0bb014..',
+  '..4c100114..',
+  '.44cc221144.',
+  '.4c11221104.',
+  '.4c11111004.',
+  '.4c11111004.',
+  '.4c11011004.',
+  '.4c11011004.',
+  '.4c11011004.',
+  '.4110011004.',
+  '.411001104..',
+  '..410.4104..',
+  '..44...44...',
+];
+const DESCENDER_PAL: Record<string, string> = {
+  '4': '#070a10',
+  '0': '#0f172a',
+  '1': '#1e293b',
+  '2': '#334155',
+  c: '#38bdf8',
+  b: '#7dd3fc',
 };
+
+/* 精雕宝箱像素矩阵（14×9） */
+const CHEST_ROWS: readonly string[] = [
+  '..4444444444..',
+  '.4gg2gggg2gg4.',
+  '4g22gggggg22g4',
+  '444444yy444444',
+  '412211yy112214',
+  '41221144112214',
+  '40220000002204',
+  '40220000002204',
+  '.444444444444.',
+];
+
+interface HiDpiBadge {
+  wx: number;
+  wy: number;
+  keyText: string;
+  label: string;
+  borderColor: string;
+  keyColor: string;
+}
+
+const ART_SUB = 2; // 每 4px 物理格细分为 2×2 精雕像素（即 2px 统一像素粒度）
+
+function hash2(x: number, y: number): number {
+  return (((x * 374761393) ^ (y * 668265263)) >>> 0) / 4294967296;
+}
 
 export class Renderer {
   private readonly offscreen: HTMLCanvasElement;
   private readonly offCtx: CanvasRenderingContext2D;
   private readonly imageData: ImageData;
+  private readonly lightCanvas: HTMLCanvasElement;
+  private readonly lightCtx: CanvasRenderingContext2D;
   private readonly viewCellsW: number;
   private readonly viewCellsH: number;
+  private readonly artW: number;
+  private readonly artH: number;
+  private readonly lightW: number;
+  private readonly lightH: number;
   /* 无 DOM（node 测试环境）时整体降级为 no-op */
   private readonly hasDom: boolean;
-  /* 地面装饰的采样锚点：相机移动超过一格才重算，避免每帧抖动 */
   private clutterCamX = -9999;
   private clutterCamY = -9999;
-  /* 值噪声格点值（128×128 = 16KB）。
-     为什么不用正弦叠加：sin(ax+by) 是平面波，整数倍频会在格点上采样出规则
-     条纹/棋盘（5 层试过，非常明显）。值噪声在格点间做 smoothstep 插值，
-     得到的是有机的团块，才是"岩层"该有的样子。 */
+
+  /* 地形缓存同步状态：镜头与地形未变化时直接复用离屏画布 */
+  private lastSyncKey = '';
+  private lastStartGx = -9999;
+  private lastStartGy = -9999;
+  private lastSyncFlicker = -1;
+  private viewportHasAnimated = false;
+
+  /* 静态值噪声表（128×128） */
   private static readonly NOISE_LUT: Float32Array = (() => {
     const N = 128;
     const a = new Float32Array(N * N);
@@ -174,49 +455,116 @@ export class Renderer {
     return a;
   })();
 
-  /* 地形场的缓存：每层只算一次，之后热循环里只是一次数组取值。
-     存两个通道 —— [0] 色阶，[1] 污渍强度（互不相关，避免"越暗的地方越脏"）。 */
+  /* 无缝 64×64 像素岩层裂纹与嵌入式矿脉遮罩：-1 裂纹阴影 / +1 裂纹亮边 / 2 矿脉闪点 */
+  private static readonly CRACK_MASK: Int8Array = (() => {
+    const mask = new Int8Array(64 * 64);
+    let s = 88123 >>> 0;
+    const rand = () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    for (let k = 0; k < 14; k++) {
+      let x = Math.floor(rand() * 64);
+      let y = Math.floor(rand() * 64);
+      const steps = 6 + Math.floor(rand() * 10);
+      const dirX = rand() < 0.5 ? 1 : -1;
+      for (let st = 0; st < steps; st++) {
+        const xx = ((x % 64) + 64) & 63;
+        const yy = ((y % 64) + 64) & 63;
+        mask[(yy << 6) + xx] = -1;
+        const by = (yy + 1) & 63;
+        if (mask[(by << 6) + xx] === 0) mask[(by << 6) + xx] = 1;
+        if (rand() < 0.65) x += dirX;
+        if (rand() < 0.55) y += 1;
+      }
+    }
+    for (let k = 0; k < 16; k++) {
+      const ox = Math.floor(rand() * 64);
+      const oy = Math.floor(rand() * 64);
+      mask[(oy << 6) + ox] = 2;
+      if (rand() < 0.7) mask[(oy << 6) + ((ox + 1) & 63)] = 2;
+      if (rand() < 0.45) mask[(((oy + 1) & 63) << 6) + ox] = 2;
+    }
+    return mask;
+  })();
+
+  /* 地形噪声场缓存 & 建筑室内背墙掩码缓存（换层/换种子才重建） */
   private fieldCache: { key: string; data: Float32Array } | null = null;
+  private interiorCache: { key: string; mask: Uint8Array } | null = null;
+
+  /* 雷达索敌回声表 */
+  private readonly radarSeen = new Map<number, number>();
+  private readonly RADAR_RANGE = 420;
+  private readonly RADAR_DECAY = 1.4;
+
+  /* 收集需要以原生 HiDPI 清晰绘制的交互提示标签 */
+  private readonly pendingBadges: HiDpiBadge[] = [];
 
   constructor() {
-    this.viewCellsW = Math.ceil(VIEWPORT_WIDTH / CELL_SIZE) + 2;
-    this.viewCellsH = Math.ceil(VIEWPORT_HEIGHT / CELL_SIZE) + 2;
+    this.viewCellsW = Math.ceil(WORLD_VIEW_WIDTH / CELL_SIZE) + 2;
+    this.viewCellsH = Math.ceil(WORLD_VIEW_HEIGHT / CELL_SIZE) + 2;
+    this.artW = this.viewCellsW * ART_SUB;
+    this.artH = this.viewCellsH * ART_SUB;
+    this.lightW = Math.max(120, Math.ceil(WORLD_VIEW_WIDTH / 4));
+    this.lightH = Math.max(80, Math.ceil(WORLD_VIEW_HEIGHT / 4));
     this.hasDom = typeof document !== 'undefined' && typeof document.createElement === 'function';
     if (!this.hasDom) {
       this.offscreen = null as unknown as HTMLCanvasElement;
       this.offCtx = null as unknown as CanvasRenderingContext2D;
       this.imageData = null as unknown as ImageData;
+      this.lightCanvas = null as unknown as HTMLCanvasElement;
+      this.lightCtx = null as unknown as CanvasRenderingContext2D;
       return;
     }
     this.offscreen = document.createElement('canvas');
-    this.offscreen.width = this.viewCellsW;
-    this.offscreen.height = this.viewCellsH;
+    this.offscreen.width = this.artW;
+    this.offscreen.height = this.artH;
     const ctx = this.offscreen.getContext('2d');
-    if (!ctx) {
-      throw new Error('Failed to create offscreen 2D context');
-    }
+    if (!ctx) throw new Error('Failed to create offscreen 2D context');
     this.offCtx = ctx;
-    this.imageData = ctx.createImageData(this.viewCellsW, this.viewCellsH);
+    this.imageData = ctx.createImageData(this.artW, this.artH);
+
+    this.lightCanvas = document.createElement('canvas');
+    this.lightCanvas.width = this.lightW;
+    this.lightCanvas.height = this.lightH;
+    const lCtx = this.lightCanvas.getContext('2d');
+    if (!lCtx) throw new Error('Failed to create lightmap 2D context');
+    this.lightCtx = lCtx;
   }
 
   render(ctx: CanvasRenderingContext2D, state: RenderState): void {
     if (!this.hasDom) return;
     const { world, camera, shakeOffset, time } = state;
+    const bm = BIOME_VISUALS[world.floor] ?? BIOME_VISUALS[1];
+
+    /* 适配 HiDPI 物理像素画布：所有逻辑坐标维持 1280×800，但文字/雷达/像素以原生硬件分辨率输出 */
+    const dprScaleX = ctx.canvas && ctx.canvas.width > 0 ? ctx.canvas.width / VIEWPORT_WIDTH : 1;
+    const dprScaleY = ctx.canvas && ctx.canvas.height > 0 ? ctx.canvas.height / VIEWPORT_HEIGHT : 1;
+
+    this.pendingBadges.length = 0;
 
     ctx.save();
-    // 0. 3-Layer Procedural Parallax Background (Far, Mid, Near)
-    this.drawParallaxBackground(ctx, world.floor, camera.x, camera.y, time);
+    ctx.setTransform(dprScaleX, 0, 0, dprScaleY, 0, 0);
 
     const camDrawX = Math.round(camera.x - shakeOffset.x);
     const camDrawY = Math.round(camera.y - shakeOffset.y);
     this.clutterCamX = camDrawX;
     this.clutterCamY = camDrawY;
+
+    /* ── A. 世界空间（1.5× 镜头拉近，统一 2px 精雕像素粒度） ─────────── */
+    ctx.save();
+    ctx.scale(WORLD_ZOOM, WORLD_ZOOM);
+
+    // 0. 3-Layer Atmospheric Parallax Background (Far megastructures, Mid scaffolding & cables, Near motes)
+    this.drawParallaxBackground(ctx, world.floor, bm, camDrawX, camDrawY, time);
+
+    ctx.save();
     ctx.translate(-camDrawX, -camDrawY);
 
-    // 1. Viewport-clipped cellular world grid (only syncs visible cells!)
+    // 1. 2px Sub-Cell Sculpted Terrain + Recessed Building Back-Wall + Shimmering Liquids
     const startGx = Math.max(0, Math.floor(camDrawX / CELL_SIZE));
     const startGy = Math.max(0, Math.floor(camDrawY / CELL_SIZE));
-    this.syncWorldViewport(world, startGx, startGy, time);
+    this.syncWorldViewport(world, startGx, startGy, time, bm);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
       this.offscreen,
@@ -226,38 +574,41 @@ export class Renderer {
       this.viewCellsH * CELL_SIZE
     );
 
-    // 1.35 装饰层（Noita 的 background 层）：建筑细节全部在这里
-    this.drawDecorLayer(ctx, world, camDrawX, camDrawY);
-    // 1.38 建筑内光源：矿灯 / 壁灯 / 晶簇
-    this.drawBuildingLights(ctx, world, camDrawX, camDrawY, time);
+    // 1.25 建筑内部木桁架/斜撑/内置吊灯（只画在空腔格内，被炸穿自动让位）
+    this.drawBuildingDetails(ctx, world, bm, camDrawX, camDrawY, time);
 
-    // 1.4 叙事细节：贴在地面上的碎石与骸骨，纯装饰
+    // 1.35 精雕装饰层（吊灯、链条、管道、碎石、晶簇）
+    this.drawDecorLayer(ctx, world, bm, camDrawX, camDrawY, time);
+
+    // 1.4 叙事细节：贴地碎石、骸骨与微痕
     this.drawGroundClutter(ctx, world, time);
     this.drawNarrativeProps(ctx, world, camDrawX, camDrawY);
 
-    // 1.5 地标信标
-    this.drawLandmarkBeacons(ctx, world, time);
-    // 1.6 闸门状态标记
+    // 1.6 闸门边框
     for (const g of world.gates) {
       if (g.state === 'open') continue;
       const gx = (g.gx + g.w / 2) * CELL_SIZE;
       const gy = (g.gy + g.h / 2) * CELL_SIZE;
       const locked = g.state === 'locked';
       ctx.save();
-      const glow = 0.45 + Math.sin(time * 3) * 0.2;
+      const glow = 0.5 + Math.sin(time * 3) * 0.2;
       ctx.strokeStyle = locked ? `rgba(255, 77, 90, ${glow})` : `rgba(124, 252, 79, ${glow})`;
-      ctx.lineWidth = 2;
-      ctx.strokeRect((g.gx - 1) * CELL_SIZE, (g.gy) * CELL_SIZE, (g.w + 2) * CELL_SIZE, g.h * CELL_SIZE);
-      if (locked) {
-        ctx.fillStyle = `rgba(255, 77, 90, ${glow})`;
-        ctx.font = 'bold 9px ui-monospace, monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText('LOCK', gx, gy);
-      }
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect((g.gx - 0.5) * CELL_SIZE, g.gy * CELL_SIZE, (g.w + 1) * CELL_SIZE, g.h * CELL_SIZE);
       ctx.restore();
+      if (locked && gx >= camDrawX - 40 && gx <= camDrawX + WORLD_VIEW_WIDTH + 40 && gy >= camDrawY - 40 && gy <= camDrawY + WORLD_VIEW_HEIGHT + 40) {
+        this.pendingBadges.push({
+          wx: gx,
+          wy: gy,
+          keyText: 'LOCK',
+          label: '清敌解锁',
+          borderColor: 'rgba(255, 77, 90, 0.8)',
+          keyColor: '#ff4d5a',
+        });
+      }
     }
 
-    // 2. Portal (main regions only) & Ruin Vault Sub-Region Doorway
+    // 2. Portal & Ruin Vault Doorway
     if (!world.isSubRegion) {
       this.drawPortal(ctx, world, state.portalUnlocked, time);
     }
@@ -276,30 +627,41 @@ export class Renderer {
       this.drawEnemy(ctx, enemy, state.player, time);
     }
 
-    // 5. Player (+ subtle portal direction arrow when main-region portal unlocked)
+    // 5. Player (+ subtle portal guide arrow)
     this.drawPlayer(ctx, state.player, state.hurtFlash, time);
     if (!world.isSubRegion && state.portalUnlocked) {
       this.drawPortalGuideArrow(ctx, world, state.player, time);
     }
 
-    // 6. Projectiles
+    ctx.restore(); // end camera translate
+
+    // 6. Real 2D Dynamic Multiply Lightmap Pass (Ambient Cavern Depth + Lamps + Directional Headlamp + Fire/Combat Glow)
+    this.applyDynamicLighting(ctx, state, bm, camDrawX, camDrawY);
+
+    // 7. Post-Lighting Crisp Additive Effects (Volumetric Landmark Shafts, Headlamp Beam Haze, Lamp Cores, Projectiles, Beams, Particles)
+    ctx.save();
+    ctx.translate(-camDrawX, -camDrawY);
+
+    this.drawLandmarkBeacons(ctx, world, bm, camDrawX, camDrawY, time);
+    this.drawHeadlampBeamHaze(ctx, state.player);
+    this.drawLampCoreGlows(ctx, world, bm, camDrawX, camDrawY, time);
+
     for (const proj of state.projectiles) {
       this.drawProjectile(ctx, proj);
     }
 
-    // 7. Beams
     for (const beam of state.beams) {
       const alpha = Math.max(0, beam.life / beam.maxLife);
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = beam.color;
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 3.5;
       ctx.beginPath();
       ctx.moveTo(beam.x1, beam.y1);
       ctx.lineTo(beam.x2, beam.y2);
       ctx.stroke();
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.moveTo(beam.x1, beam.y1);
       ctx.lineTo(beam.x2, beam.y2);
@@ -307,39 +669,54 @@ export class Renderer {
       ctx.restore();
     }
 
-    // 8. Particles
     for (const p of state.particles) {
       const alpha = Math.max(0, p.life / p.maxLife);
       ctx.globalAlpha = alpha;
       ctx.fillStyle = p.color;
-      ctx.fillRect(p.x - p.size * 0.5, p.y - p.size * 0.5, p.size, p.size);
+      ctx.fillRect(Math.round(p.x - p.size * 0.5), Math.round(p.y - p.size * 0.5), Math.max(1, Math.round(p.size)), Math.max(1, Math.round(p.size)));
     }
     ctx.globalAlpha = 1;
 
-    // 9. Floating texts
+    ctx.restore(); // end post-lighting camera translate
+    ctx.restore(); // end WORLD_ZOOM
+
+    /* ── B. 原生 HiDPI 屏幕空间层（零模糊文字、交互标签、准星、雷达） ── */
+
+    // 8. Crisp HiDPI Interactive Badges ([E] 宝箱 / 下行者 / 传送门 / 密室)
+    this.drawHiDpiBadges(ctx, camDrawX, camDrawY);
+
+    // 9. Crisp HiDPI Floating Damage / Status Texts
+    ctx.save();
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
     for (const ft of state.floatingTexts) {
+      const sx = (ft.x - camDrawX) * WORLD_ZOOM;
+      const sy = (ft.y - camDrawY) * WORLD_ZOOM;
+      if (sx < -80 || sx > VIEWPORT_WIDTH + 80 || sy < -40 || sy > VIEWPORT_HEIGHT + 40) continue;
       const alpha = Math.max(0, Math.min(1, ft.life / ft.maxLife));
       ctx.globalAlpha = alpha;
-      ctx.font = `bold ${Math.round(12 * ft.scale)}px ui-monospace, monospace`;
-      ctx.fillStyle = '#000000';
-      ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
+      const fontSize = Math.max(12, Math.round(13 * ft.scale));
+      ctx.font = `700 ${fontSize}px ui-monospace, "Cascadia Mono", Consolas, monospace`;
+      ctx.fillStyle = 'rgba(6, 8, 12, 0.9)';
+      ctx.fillText(ft.text, Math.round(sx) + 1.5, Math.round(sy) + 1.5);
       ctx.fillStyle = ft.color;
-      ctx.fillText(ft.text, ft.x, ft.y);
+      ctx.fillText(ft.text, Math.round(sx), Math.round(sy));
     }
-    ctx.globalAlpha = 1;
-
-    // 10. Aim crosshair
-    this.drawCrosshair(ctx, state.aimX, state.aimY);
-
     ctx.restore();
 
-    // 11. Screen-space Minimap (top-right inside viewport)
+    // 10. Crisp HiDPI Aim Crosshair
+    this.drawCrosshair(
+      ctx,
+      (state.aimX - camDrawX) * WORLD_ZOOM,
+      (state.aimY - camDrawY) * WORLD_ZOOM
+    );
+
+    // 11. Screen-space Minimap (top-right)
     this.drawMinimap(ctx, state);
 
-    // 12. Screen-space hurt vignette flash
+    // 12. Screen-space Hurt Vignette Flash
     if (state.hurtFlash > 0.01) {
-      const a = Math.min(0.65, state.hurtFlash * 0.55);
+      const a = Math.min(0.6, state.hurtFlash * 0.5);
       const grad = ctx.createRadialGradient(
         VIEWPORT_WIDTH * 0.5,
         VIEWPORT_HEIGHT * 0.5,
@@ -353,423 +730,172 @@ export class Renderer {
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
 
-      ctx.strokeStyle = `rgba(248, 113, 113, ${Math.min(0.9, state.hurtFlash * 0.85)})`;
-      ctx.lineWidth = 8;
-      ctx.strokeRect(4, 4, VIEWPORT_WIDTH - 8, VIEWPORT_HEIGHT - 8);
+      ctx.strokeStyle = `rgba(248, 113, 113, ${Math.min(0.88, state.hurtFlash * 0.8)})`;
+      ctx.lineWidth = 6;
+      ctx.strokeRect(3, 3, VIEWPORT_WIDTH - 6, VIEWPORT_HEIGHT - 6);
     }
+
+    ctx.restore();
   }
 
+  /* ── 3 层巨构矿井视差背景 ─────────────────────────────────────── */
   private drawParallaxBackground(
     ctx: CanvasRenderingContext2D,
     floor: number,
+    bm: BiomeVisual,
     camX: number,
     camY: number,
     time: number
   ): void {
-    // Layer 1 (Far): Surface twilight sky (Floor 1 upper) or Cavern gradient + silhouettes (0.15x)
-    const [bgTop, bgBot] = FLOOR_BG_GRADIENTS[floor] ?? FLOOR_BG_GRADIENTS[1];
-    const bgGrad = ctx.createLinearGradient(0, 0, 0, VIEWPORT_HEIGHT);
-    if (floor === 1 && camY < 220) {
-      bgGrad.addColorStop(0, '#0c1a36');
-      bgGrad.addColorStop(0.32, '#1e3354');
-      bgGrad.addColorStop(0.55, bgTop);
-      bgGrad.addColorStop(1, bgBot);
+    const W = WORLD_VIEW_WIDTH;
+    const H = WORLD_VIEW_HEIGHT;
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+    if (floor === 1 && camY < 200) {
+      bgGrad.addColorStop(0, '#0d1d3a');
+      bgGrad.addColorStop(0.32, '#1f365a');
+      bgGrad.addColorStop(0.58, bm.bgGrad[0]);
+      bgGrad.addColorStop(1, bm.bgGrad[2]);
     } else {
-      bgGrad.addColorStop(0, bgTop);
-      bgGrad.addColorStop(1, bgBot);
+      bgGrad.addColorStop(0, bm.bgGrad[0]);
+      bgGrad.addColorStop(0.55, bm.bgGrad[1]);
+      bgGrad.addColorStop(1, bm.bgGrad[2]);
     }
     ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
+    ctx.fillRect(0, 0, W, H);
 
-    // Distant twilight stars on Floor 1 surface
-    if (floor === 1 && camY < 220) {
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.55)';
+    // 1 层地表星空
+    if (floor === 1 && camY < 200) {
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.62)';
       for (let s = 0; s < 32; s++) {
-        const sx = (s * 137 + 29) % VIEWPORT_WIDTH;
-        const sy = ((s * 53 + 11) % 180) - camY * 0.25;
-        if (sy > 2 && sy < 210) {
+        const sx = (s * 137 + 29) % Math.floor(W);
+        const sy = ((s * 53 + 11) % 150) - camY * 0.25;
+        if (sy > 2 && sy < 175) {
           ctx.fillRect(sx, Math.round(sy), s % 4 === 0 ? 2 : 1, s % 4 === 0 ? 2 : 1);
         }
       }
     }
 
     ctx.save();
-    const farShiftX = -(camX * 0.15) % 240;
-    const farShiftY = Math.max(-80, Math.min(80, -camY * 0.08));
-    const FAR_BY_FLOOR: Record<number, string> = {
-      1: 'rgba(30, 26, 18, 0.55)',
-      2: 'rgba(14, 46, 34, 0.55)',
-      3: 'rgba(58, 16, 14, 0.55)',
-      4: 'rgba(12, 36, 52, 0.55)',
-      5: 'rgba(20, 26, 34, 0.58)',
-      6: 'rgba(32, 18, 52, 0.58)',
-    };
-    ctx.fillStyle = FAR_BY_FLOOR[floor] ?? FAR_BY_FLOOR[1];
-    ctx.beginPath();
-    ctx.moveTo(0, VIEWPORT_HEIGHT);
-    for (let x = farShiftX - 240; x <= VIEWPORT_WIDTH + 240; x += 120) {
-      const peakH = 190 + ((Math.abs(Math.round(x)) * 17) % 90);
-      ctx.lineTo(x, VIEWPORT_HEIGHT - peakH + farShiftY);
-      ctx.lineTo(x + 60, VIEWPORT_HEIGHT - peakH * 0.65 + farShiftY);
+    // Layer 1 (Far, 0.14x): Colossal underground elevator shafts, cathedral arches & distant ridges
+    const farShiftX = -(((camX * 0.14) % 200) + 200) % 200;
+    const farShiftY = Math.max(-50, Math.min(50, -camY * 0.06));
+    ctx.fillStyle = bm.farSil;
+    ctx.strokeStyle = bm.farSil;
+    for (let x = farShiftX - 200; x <= W + 220; x += 200) {
+      const rx = Math.round(x);
+      // Giant vertical mine shaft column
+      ctx.fillRect(rx + 28, 0, 22, H);
+      for (let y = 20; y < H; y += 44) {
+        ctx.fillRect(rx + 20, Math.round(y + farShiftY * 0.5), 38, 5);
+      }
+      // Huge vaulted arch spanning between shafts
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.arc(rx + 128, Math.round(125 + farShiftY), 76, Math.PI, 0);
+      ctx.stroke();
+
+      // Distant twinkling work lamp deep in the background abyss
+      const blink = 0.45 + 0.55 * Math.sin(time * 2.1 + rx * 0.03);
+      ctx.fillStyle = `rgba(${bm.lampRgb[0]},${bm.lampRgb[1]},${bm.lampRgb[2]},${(0.55 * blink).toFixed(2)})`;
+      ctx.fillRect(rx + 38, Math.round(58 + farShiftY * 0.5), 3, 3);
+      ctx.fillStyle = bm.farSil;
     }
-    ctx.lineTo(VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
+
+    // Distant jagged cavern horizon silhouette
+    ctx.globalAlpha = 0.65;
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    for (let x = farShiftX - 200; x <= W + 220; x += 100) {
+      const peakH = 120 + ((Math.abs(Math.round(x)) * 17) % 68);
+      ctx.lineTo(x, H - peakH + farShiftY);
+      ctx.lineTo(x + 50, H - peakH * 0.72 + farShiftY);
+    }
+    ctx.lineTo(W, H);
     ctx.closePath();
     ctx.fill();
-
-    // Layer 2 (Mid): Ancient ruin pillars & mine scaffolding arches (0.35x)
-    const midShiftX = -(camX * 0.35) % 180;
-    const midShiftY = -(camY * 0.2) % 220;
-    const MID_BY_FLOOR: Record<number, string> = {
-      1: 'rgba(40, 32, 20, 0.35)',
-      2: 'rgba(18, 60, 44, 0.35)',
-      3: 'rgba(76, 22, 18, 0.35)',
-      4: 'rgba(16, 48, 66, 0.35)',
-      5: 'rgba(28, 36, 46, 0.38)',
-      6: 'rgba(44, 24, 68, 0.38)',
-    };
-    ctx.fillStyle = MID_BY_FLOOR[floor] ?? MID_BY_FLOOR[1];
-    ctx.globalAlpha = 0.55;
-    for (let x = midShiftX - 180; x <= VIEWPORT_WIDTH + 180; x += 180) {
-      ctx.fillRect(x + 28, 0, 12, VIEWPORT_HEIGHT);
-      ctx.fillRect(x + 22, 90 + midShiftY, 24, 7);
-      ctx.fillRect(x + 22, 310 + midShiftY, 24, 7);
-      ctx.fillRect(x + 28, 140 + midShiftY, 96, 6);
-    }
     ctx.globalAlpha = 1;
 
-    // Layer 3 (Near): Subtle ambient dust/spores/embers (0.6x) - never blocks gameplay
-    const MOTE_BY_FLOOR: Record<number, string> = {
-      1: 'rgba(232, 163, 61, 0.20)',
-      2: 'rgba(107, 217, 104, 0.22)',
-      3: 'rgba(255, 107, 53, 0.24)',
-      4: 'rgba(79, 216, 232, 0.22)',
-      5: 'rgba(160, 180, 200, 0.18)',
-      6: 'rgba(169, 123, 255, 0.22)',
-    };
-    const moteColor = MOTE_BY_FLOOR[floor] ?? MOTE_BY_FLOOR[1];
-    ctx.fillStyle = moteColor;
+    // Layer 2 (Mid, 0.30x): Mine scaffolding girders & hanging catenary power cables
+    const midShiftX = -(((camX * 0.3) % 180) + 180) % 180;
+    const midShiftY = -(((camY * 0.18) % 210) + 210) % 210;
+    ctx.fillStyle = bm.midSil;
+    ctx.globalAlpha = 0.7;
+    for (let x = midShiftX - 180; x <= W + 200; x += 180) {
+      const rx = Math.round(x);
+      ctx.fillRect(rx + 24, 0, 10, H);
+      ctx.fillRect(rx + 18, Math.round(80 + midShiftY), 22, 6);
+      ctx.fillRect(rx + 18, Math.round(290 + midShiftY), 22, 6);
+      ctx.fillRect(rx + 24, Math.round(115 + midShiftY), 104, 5);
+    }
+    // Draped catenary cables
+    ctx.strokeStyle = bm.midSil;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let x = midShiftX - 180; x <= W + 200; x += 180) {
+      const cy = Math.round(62 + midShiftY * 0.5);
+      ctx.moveTo(x + 29, cy);
+      ctx.quadraticCurveTo(x + 119, cy + 38, x + 209, cy);
+    }
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Layer 3 (Near, 0.55x): Subtle drifting dust specks / embers
+    ctx.fillStyle = bm.moteColor;
     for (let i = 0; i < 24; i++) {
-      const mx = (((i * 97 + time * 12 * ((i % 3) + 1) - camX * 0.6) % VIEWPORT_WIDTH) + VIEWPORT_WIDTH) % VIEWPORT_WIDTH;
-      const my = (((i * 61 - time * (floor === 3 ? 18 : 6) - camY * 0.6) % VIEWPORT_HEIGHT) + VIEWPORT_HEIGHT) % VIEWPORT_HEIGHT;
+      const mx = (((i * 97 + time * 10 * ((i % 3) + 1) - camX * 0.55) % W) + W) % W;
+      const my = (((i * 61 - time * (floor === 3 ? 16 : 5) - camY * 0.55) % H) + H) % H;
       ctx.fillRect(Math.round(mx), Math.round(my), 2, 2);
     }
     ctx.restore();
   }
 
-  /* 雷达：以玩家为圆心的索敌半径 + 旋转扫描扇形 + 回声余辉。
-     地形全图已知（当层地图），敌人/物资只在扫描到后保留 1.4s 余辉。 */
-  private readonly radarSeen = new Map<number, number>();
-  private readonly RADAR_RANGE = 420; // 世界像素
-  private readonly RADAR_DECAY = 1.4; // 秒
+  /* ── 建筑室内背墙掩码（每层生成一次） ──────────────────────────── */
+  private getInteriorMask(world: GridWorld): Uint8Array {
+    const key = `${world.seed}:${world.floor}:${world.isSubRegion ? 1 : 0}:${world.placedBuildings.length}`;
+    if (this.interiorCache && this.interiorCache.key === key) return this.interiorCache.mask;
 
-  private drawMinimap(ctx: CanvasRenderingContext2D, state: RenderState): void {
-    const mapW = 178;
-    const mapH = Math.round(mapW * (WORLD_HEIGHT / WORLD_WIDTH));
-    const mx = VIEWPORT_WIDTH - mapW - 12;
-    const my = 12;
-    const now = state.time;
+    const W = world.width;
+    const H = world.height;
+    const mask = new Uint8Array(W * H);
 
-    const px = state.player.x + state.player.width * 0.5;
-    const py = state.player.y + state.player.height * 0.5;
-    const toMapX = (w: number) => mx + (w / WORLD_WIDTH) * mapW;
-    const toMapY = (w: number) => my + (w / WORLD_HEIGHT) * mapH;
-    const rangeOnMap = (this.RADAR_RANGE / WORLD_WIDTH) * mapW;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(mx, my, mapW, mapH, 6);
-    ctx.clip();
-    ctx.fillStyle = 'rgba(8, 10, 14, 0.82)';
-    ctx.fillRect(mx, my, mapW, mapH);
-
-    // Coarse terrain sampling
-    const stepX = Math.max(2, Math.floor(state.world.width / 74));
-    const stepY = Math.max(2, Math.floor(state.world.height / 48));
-    const sx = mapW / state.world.width;
-    const sy = mapH / state.world.height;
-
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.35)';
-    for (let gy = 0; gy < state.world.height; gy += stepY) {
-      for (let gx = 0; gx < state.world.width; gx += stepX) {
-        if (state.world.isSolid(gx, gy)) {
-          ctx.fillRect(mx + gx * sx, my + gy * sy, Math.max(1.5, stepX * sx), Math.max(1.5, stepY * sy));
+    for (const b of world.placedBuildings) {
+      // 开放地景（裂隙/穹顶）不铺封闭室背墙
+      if (b.id === 'time_rift' || b.id === 'alien_dome' || b.id === 'crystal_pillar') continue;
+      const x0 = Math.max(4, b.gx + 1);
+      const x1 = Math.min(W - 5, b.gx + b.w - 2);
+      const y0 = Math.max(4, b.gy + 1);
+      const y1 = Math.min(H - 5, b.gy + b.h - 2);
+      for (let gy = y0; gy <= y1; gy++) {
+        const row = gy * W;
+        for (let gx = x0; gx <= x1; gx++) {
+          mask[row + gx] = 1;
         }
       }
     }
 
-    /* ── 下行者标出的航线（付费后才有）─────────────────────────
-       他知道井梯在哪，这就是那 40 点血买的东西：一条冷蓝虚线。
-       一格地形都不动 —— 前三版"挖地道"把建筑削掉 30~42%，所以改成画。 */
-    if (state.world.paidRoute && !state.world.isSubRegion) {
-      const route = state.world.paidRoute;
-      ctx.save();
-      ctx.beginPath();
-      ctx.setLineDash([3, 3]);
-      ctx.lineDashOffset = -(state.time * 18) % 6;
-      ctx.strokeStyle = 'rgba(61, 165, 255, 0.9)';
-      ctx.lineWidth = 1.4;
-      for (let i = 0; i < route.length; i++) {
-        const p = route[i];
-        const x = mx + ((p.x * CELL_SIZE) / WORLD_WIDTH) * mapW;
-        const y = my + ((p.y * CELL_SIZE) / WORLD_HEIGHT) * mapH;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-      /* 终点打一个脉冲环，明确"路通向这里" */
-      const end = route[route.length - 1];
-      const ex = mx + ((end.x * CELL_SIZE) / WORLD_WIDTH) * mapW;
-      const ey = my + ((end.y * CELL_SIZE) / WORLD_HEIGHT) * mapH;
-      const pulse = 3 + (Math.sin(state.time * 3) * 0.5 + 0.5) * 4;
-      ctx.setLineDash([]);
-      ctx.strokeStyle = 'rgba(61, 165, 255, 0.75)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(ex, ey, pulse, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Viewport rectangle
-    ctx.strokeStyle = 'rgba(248, 250, 252, 0.55)';
-    ctx.strokeRect(
-      mx + (state.camera.x / WORLD_WIDTH) * mapW,
-      my + (state.camera.y / WORLD_HEIGHT) * mapH,
-      (VIEWPORT_WIDTH / WORLD_WIDTH) * mapW,
-      (VIEWPORT_HEIGHT / WORLD_HEIGHT) * mapH
-    );
-
-    // Portal (main regions only) & Vault doorway
-    if (!state.world.isSubRegion) {
-      const portal = state.world.gridToWorldCenter(state.world.portalCell.x, state.world.portalCell.y);
-      ctx.fillStyle = state.portalUnlocked ? '#38bdf8' : '#64748b';
-      ctx.fillRect(mx + (portal.x / WORLD_WIDTH) * mapW - 2, my + (portal.y / WORLD_HEIGHT) * mapH - 2, 4, 4);
-    }
-    const vault = state.world.gridToWorldCenter(state.world.vaultEntryCell.x, state.world.vaultEntryCell.y);
-    ctx.fillStyle = state.world.isSubRegion ? '#38bdf8' : '#f59e0b';
-    ctx.fillRect(mx + (vault.x / WORLD_WIDTH) * mapW - 2, my + (vault.y / WORLD_HEIGHT) * mapH - 2, 4, 4);
-
-    // Chests
-    ctx.fillStyle = '#facc15';
-    for (const p of state.props) {
-      if (p.kind === 'chest' && !p.opened) {
-        ctx.fillRect(mx + (p.x / WORLD_WIDTH) * mapW - 1.5, my + (p.y / WORLD_HEIGHT) * mapH - 1.5, 3, 3);
+    if (world.isSubRegion) {
+      // 遗迹密室中央大厅背墙
+      for (let gy = 128; gy <= 236; gy++) {
+        const row = gy * W;
+        for (let gx = 156; gx <= 356; gx++) {
+          mask[row + gx] = 1;
+        }
       }
     }
 
-    // ── 敌情：只在雷达半径内、且被扫描扇形扫过的才显形 ──────────
-    const sweepAngle = (now * 1.55) % (Math.PI * 2);
-    for (const e of state.enemies) {
-      const ex = e.x + e.def.width * 0.5;
-      const ey = e.y + e.def.height * 0.5;
-      const dist = Math.hypot(ex - px, ey - py);
-      if (dist > this.RADAR_RANGE) continue;
-      const bearing = Math.atan2(ey - py, ex - px);
-      // 把方位角折算到扫描角末端，模拟"刚被扫到"
-      const delta = (sweepAngle - bearing + Math.PI * 2) % (Math.PI * 2);
-      if (delta < 0.35) this.radarSeen.set(e.id, now);
-    }
-    for (const e of state.enemies) {
-      const last = this.radarSeen.get(e.id);
-      if (last === undefined) continue;
-      const age = now - last;
-      if (age > this.RADAR_DECAY) {
-        this.radarSeen.delete(e.id);
-        continue;
-      }
-      const alpha = 0.25 + 0.75 * (1 - age / this.RADAR_DECAY);
-      const cx = toMapX(e.x + e.def.width * 0.5);
-      const cy = toMapY(e.y + e.def.height * 0.5);
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = e.def.isBoss ? '#ff4d5a' : '#ef4444';
-      ctx.beginPath();
-      ctx.arc(cx, cy, e.def.isBoss ? 3.4 : 2.4, 0, Math.PI * 2);
-      ctx.fill();
-      // 刚扫到的一瞬加一圈扩散环
-      if (age < 0.35) {
-        ctx.globalAlpha = (1 - age / 0.35) * 0.7;
-        ctx.strokeStyle = '#ff4d5a';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(cx, cy, 2 + (age / 0.35) * 7, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    }
-    ctx.globalAlpha = 1;
-
-    // ── 玩家：中心白色三角，指向朝向 ────────────────────────────
-    const pmx = toMapX(px);
-    const pmy = toMapY(py);
-    ctx.fillStyle = '#e8eef2';
-    ctx.beginPath();
-    ctx.arc(pmx, pmy, 2.6, 0, Math.PI * 2);
-    ctx.fill();
-
-    // ── 扫描扇形（三段拖尾） ────────────────────────────────────
-    ctx.globalCompositeOperation = 'lighter';
-    for (let k = 0; k < 3; k++) {
-      const a0 = sweepAngle - 0.16 * (k + 1);
-      ctx.beginPath();
-      ctx.moveTo(pmx, pmy);
-      ctx.arc(pmx, pmy, rangeOnMap, a0 - 0.16, a0);
-      ctx.closePath();
-      ctx.fillStyle = `rgba(255, 176, 46, ${0.3 - k * 0.085})`;
-      ctx.fill();
-    }
-    ctx.globalCompositeOperation = 'source-over';
-
-    // ── 半径圈 + 十字刻度 ──────────────────────────────────────
-    ctx.strokeStyle = 'rgba(255, 176, 46, 0.24)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([2, 4]);
-    for (const ratio of [0.34, 0.67, 1]) {
-      ctx.beginPath();
-      ctx.arc(pmx, pmy, rangeOnMap * ratio, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.setLineDash([]);
-
-    ctx.restore();
-
-    // ── 框 + 四角刻度 ──────────────────────────────────────────
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(mx, my, mapW, mapH, 6);
-    ctx.strokeStyle = 'rgba(255, 176, 46, 0.38)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(255, 176, 46, 0.85)';
-    ctx.lineWidth = 1.6;
-    const L = 9;
-    for (const [cx, cy, dx, dy] of [
-      [mx + 2, my + 2, 1, 1],
-      [mx + mapW - 2, my + 2, -1, 1],
-      [mx + 2, my + mapH - 2, 1, -1],
-      [mx + mapW - 2, my + mapH - 2, -1, -1],
-    ] as [number, number, number, number][]) {
-      ctx.beginPath();
-      ctx.moveTo(cx + dx * L, cy);
-      ctx.lineTo(cx, cy);
-      ctx.lineTo(cx, cy + dy * L);
-      ctx.stroke();
-    }
-    ctx.fillStyle = 'rgba(255, 176, 46, 0.75)';
-    ctx.font = 'bold 8px ui-monospace, monospace';
-    ctx.textAlign = 'left';
-    ctx.fillText('RADAR', mx + 6, my + mapH + 11);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = 'rgba(167, 182, 192, 0.8)';
-    ctx.fillText(`${Math.round(this.RADAR_RANGE)}u`, mx + mapW - 6, my + mapH + 11);
-    ctx.restore();
+    this.interiorCache = { key, mask };
+    return mask;
   }
 
-  /* ── 装饰层 ────────────────────────────────────────────────────
-     逐格判断：装饰格仍然是空腔才画。地形被炸开或回填后，装饰
-     会自动"让位"或"露出来"，这正是把它做成稀疏列表而不是贴图的好处。
-
-     性能：一屏最多几百条装饰 × 最多 24 格，全是 4px fillRect；
-     视口外直接跳过，不做裁剪路径。 */
-  private drawDecorLayer(
-    ctx: CanvasRenderingContext2D,
-    world: GridWorld,
-    camX: number,
-    camY: number
-  ): void {
-    const startGx = Math.floor(camX / CELL_SIZE) - 12;
-    const startGy = Math.floor(camY / CELL_SIZE) - 12;
-    const endGx = startGx + Math.ceil(VIEWPORT_WIDTH / CELL_SIZE) + 24;
-    const endGy = startGy + Math.ceil(VIEWPORT_HEIGHT / CELL_SIZE) + 24;
-
-    ctx.save();
-    for (const d of world.decor) {
-      if (d.gx > endGx || d.gy > endGy || d.gx + 10 < startGx || d.gy + 10 < startGy) continue;
-      this.paintDecor(ctx, world, d);
-    }
-    ctx.restore();
-  }
-
-  private paintDecor(ctx: CanvasRenderingContext2D, world: GridWorld, d: DecorSprite): void {
-    const size = decorSize(d.kind);
-    ctx.globalAlpha = d.layer === 'back' ? 0.78 : 1;
-    for (let r = 0; r < size.h; r++) {
-      for (let c = 0; c < size.w; c++) {
-        const ch = decorCharAt(d.kind, r, c);
-        if (!ch) continue;
-        const gx = d.gx + c;
-        const gy = d.gy + r;
-        /* 只有空腔才画 —— 装饰永远不进实体，也永远不会挡路 */
-        if (world.isSolid(gx, gy)) continue;
-        const col = DECOR_PALETTE[ch];
-        if (!col) continue;
-        ctx.fillStyle = col;
-        ctx.fillRect(gx * CELL_SIZE, gy * CELL_SIZE, CELL_SIZE, CELL_SIZE);
-      }
-    }
-  }
-
-  /* ── 建筑内光源 ────────────────────────────────────────────────
-     只处理会发光的装饰，上限 12 个/帧 —— 再多也不会有玩家数得过来，
-     但会实打实吃掉填充率。 */
-  private drawBuildingLights(
-    ctx: CanvasRenderingContext2D,
-    world: GridWorld,
-    camX: number,
-    camY: number,
-    time: number
-  ): void {
-    const startGx = Math.floor(camX / CELL_SIZE) - 12;
-    const startGy = Math.floor(camY / CELL_SIZE) - 12;
-    const endGx = startGx + Math.ceil(VIEWPORT_WIDTH / CELL_SIZE) + 24;
-    const endGy = startGy + Math.ceil(VIEWPORT_HEIGHT / CELL_SIZE) + 24;
-    const lamp = floorStyle(world.floor).ambient.lamp;
-    let drawn = 0;
-
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (const d of world.decor) {
-      if (drawn >= 12) break;
-      if (!LIGHT_DECOR.has(d.kind)) continue;
-      if (d.gx > endGx || d.gy > endGy || d.gx < startGx || d.gy < startGy) continue;
-      if (world.isSolid(d.gx, d.gy)) continue;
-      const cx = d.gx * CELL_SIZE + CELL_SIZE * 0.5;
-      const cy = d.gy * CELL_SIZE + CELL_SIZE * 0.5;
-      const flick = 0.6 + Math.sin(time * 2.6 + d.gx * 0.31 + d.gy * 0.13) * 0.18;
-      const radius = d.kind === 'crystal_shard' ? 30 : 42;
-      /* 路灯是"人挖的"，用冷蓝；其余灯跟随本层灯色 */
-      const color = d.kind === 'path_lamp' ? '#3da5ff' : lamp;
-      const grad = ctx.createRadialGradient(cx, cy, 1, cx, cy, radius);
-      grad.addColorStop(0, this.withAlpha(color, 0.34 * flick));
-      grad.addColorStop(0.5, this.withAlpha(color, 0.12 * flick));
-      grad.addColorStop(1, this.withAlpha(color, 0));
-      ctx.fillStyle = grad;
-      ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
-      drawn++;
-    }
-    ctx.restore();
-  }
-
-  /* '#ffb02e' + alpha → 'rgba(255,176,46,a)'。避免到处拼字符串。 */
-  private withAlpha(hex: string, alpha: number): string {
-    const h = hex.replace('#', '');
-    const r = parseInt(h.slice(0, 2), 16) || 0;
-    const g = parseInt(h.slice(2, 4), 16) || 0;
-    const b = parseInt(h.slice(4, 6), 16) || 0;
-    return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha.toFixed(3) + ')';
-  }
-
-  /* 生成/取用本层的地形场。
-     key = seed:floor —— 换层或换局都会重建。
-     两个通道各两个八度（粗 24 格 + 细 9 格），smoothstep 插值。 */
+  /* ── 地形噪声场缓存（每层生成一次） ────────────────────────────── */
   private getTerrainField(world: GridWorld): Float32Array {
-    const key = world.seed + ':' + world.floor;
+    const key = `${world.seed}:${world.floor}:${world.isSubRegion ? 1 : 0}`;
     if (this.fieldCache && this.fieldCache.key === key) return this.fieldCache.data;
 
     const W = world.width;
     const H = world.height;
-    const out = new Float32Array(W * H * 3);
+    const out = new Float32Array(W * H * 2);
     const N = Renderer.NOISE_LUT;
-
-    /* 每层给一个相位偏移，让同一张图在不同层呈现不同纹理 */
     const phase = (world.floor * 53 + (world.seed >>> 3)) & 127;
 
     const sample = (x: number, y: number, cell: number, ch: number): number => {
@@ -779,7 +905,6 @@ export class Renderer {
       const iy = Math.floor(fy);
       let tx = fx - ix;
       let ty = fy - iy;
-      /* smoothstep：格点处导数为 0，插值后没有线性噪声的棱角 */
       tx = tx * tx * (3 - 2 * tx);
       ty = ty * ty * (3 - 2 * ty);
       const o = ch * 37;
@@ -799,15 +924,9 @@ export class Renderer {
     for (let gy = 0; gy < H; gy++) {
       const row = gy * W;
       for (let gx = 0; gx < W; gx++) {
-        const i3 = (row + gx) * 3;
-        /* 通道 0：色阶。粗 48 格形成"岩层带"，细 16 格补一点起伏 ——
-           尺度太小会读成迷彩斑块，太大又退回平涂。 */
-        out[i3] = sample(gx, gy, 48, 0) * 0.72 + sample(gx, gy, 16, 0) * 0.28;
-        /* 通道 1：污渍（换一组格点，与色阶不相关） */
-        out[i3 + 1] = sample(gx, gy, 37, 1) * 0.7 + sample(gx, gy, 13, 1) * 0.3;
-        /* 通道 2：细节颗粒。7 格尺度、幅度很小 —— 只用来避免"平涂感"，
-           幅度压在 ±5 以内，低于人眼对暗部闪烁的阈值。 */
-        out[i3 + 2] = sample(gx, gy, 7, 2);
+        const i2 = (row + gx) * 2;
+        out[i2] = sample(gx, gy, 32, 0) * 0.7 + sample(gx, gy, 12, 0) * 0.3; // macro
+        out[i2 + 1] = sample(gx, gy, 24, 1); // strata warp
       }
     }
 
@@ -815,21 +934,57 @@ export class Renderer {
     return out;
   }
 
-  private syncWorldViewport(world: GridWorld, startGx: number, startGy: number, time: number): void {
+  /* ── 2px 统一子像素精雕地形同步 ───────────────────────────────────
+     每个 4px 物理格写入 2×2 个精雕像素：
+       · 暴露 90° 外角自动倒角，消除方块乐高感；
+       · 实时检测 1~4 格内岩体深度，爆炸挖坑立刻生成新外轮廓与表层风化壳；
+       · Bayer 4×4 像素抖动分层 + 64×64 无缝像素裂纹与嵌入式矿脉；
+       · 砖墙采用 9×4 立体斜角砌体块，建筑内空腔自动铺暗砖背墙与拱形壁龛；
+       · 洞穴外空腔完全透明（alpha=0），彻底消除灰黑电视雪花并透出 3 层视差远景。 */
+  private syncWorldViewport(
+    world: GridWorld,
+    startGx: number,
+    startGy: number,
+    time: number,
+    bm: BiomeVisual
+  ): void {
+    const syncKey = `${world.seed}:${world.floor}:${world.isSubRegion ? 1 : 0}`;
+    const flicker = Math.floor(time * 12);
+
+    if (
+      !world.dirty &&
+      syncKey === this.lastSyncKey &&
+      startGx === this.lastStartGx &&
+      startGy === this.lastStartGy &&
+      (!this.viewportHasAnimated || flicker === this.lastSyncFlicker)
+    ) {
+      return;
+    }
+
     const data = this.imageData.data;
-    const { width, height, cells, dirtVariant, electrified, life } = world;
-    const palette = FLOOR_DIRT_PALETTES[world.floor] ?? FLOOR_DIRT_PALETTES[1];
-    const sp = SURFACE_PALETTES[(floorStyle(world.floor).surface ?? 'timber') as SurfaceFamily];
-    const flicker = Math.floor(time * 24);
-    /* 地形场：每层只算一次，热循环里只做数组取值 */
+    const { width, height, cells, electrified, life } = world;
     const field = this.getTerrainField(world);
+    const interiorMask = this.getInteriorMask(world);
+    const cracks = Renderer.CRACK_MASK;
+    const artW = this.artW;
+    const waveTick = Math.floor(time * 14);
+    let hasAnimated = false;
+
+    const isAirOrFluid = (m: number): boolean =>
+      m === Material.EMPTY ||
+      m === Material.WATER ||
+      m === Material.OIL ||
+      m === Material.ACID ||
+      m === Material.FIRE ||
+      m === Material.STEAM;
 
     for (let ly = 0; ly < this.viewCellsH; ly++) {
       const gy = startGy + ly;
-      const outRow = ly * this.viewCellsW;
+      const pyBase = ly * ART_SUB;
       if (gy < 0 || gy >= height) {
-        for (let lx = 0; lx < this.viewCellsW; lx++) {
-          data[(outRow + lx) * 4 + 3] = 0;
+        for (let sy = 0; sy < ART_SUB; sy++) {
+          const rowOff = (pyBase + sy) * artW * 4;
+          for (let lx = 0; lx < artW; lx++) data[rowOff + lx * 4 + 3] = 0;
         }
         continue;
       }
@@ -837,317 +992,955 @@ export class Renderer {
       const worldRow = gy * width;
       for (let lx = 0; lx < this.viewCellsW; lx++) {
         const gx = startGx + lx;
-        const p = (outRow + lx) * 4;
+        const pxBase = lx * ART_SUB;
         if (gx < 0 || gx >= width) {
-          data[p + 3] = 0;
+          for (let sy = 0; sy < ART_SUB; sy++) {
+            const p0 = ((pyBase + sy) * artW + pxBase) * 4;
+            data[p0 + 3] = 0;
+            data[p0 + 7] = 0;
+          }
           continue;
         }
 
         const i = worldRow + gx;
         const mat = cells[i] as Material;
 
+        /* ── 1. EMPTY：室外全透明透视差；建筑室内铺立体暗砖背墙 + 拱形壁龛 ── */
         if (mat === Material.EMPTY) {
-          /* 背景岩：空洞不是黑的，是"更深的岩"。
-             用 dirtVariant 的噪声做斑驳，再用正弦做水平层理。 */
-          const v = dirtVariant[i] & 3;
-          const layer = Math.sin(gy * 0.06 + gx * 0.012) * 0.5 + 0.5;
-          const base = 16 + v * 3 + layer * 9;
-          data[p] = base + 6;
-          data[p + 1] = base + 4;
-          data[p + 2] = base + 8;
-          data[p + 3] = 235;
+          if (interiorMask[i] === 0) {
+            const p0 = (pyBase * artW + pxBase) * 4;
+            const p1 = ((pyBase + 1) * artW + pxBase) * 4;
+            data[p0 + 3] = 0;
+            data[p0 + 7] = 0;
+            data[p1 + 3] = 0;
+            data[p1 + 7] = 0;
+            continue;
+          }
+
+          // 室内靠墙/靠顶环境遮蔽 AO
+          const nearTop = gy > 1 && !isAirOrFluid(cells[i - width]) ? 0.72 : gy > 2 && !isAirOrFluid(cells[i - width * 2]) ? 0.85 : 1;
+          const nearSide =
+            (gx > 0 && !isAirOrFluid(cells[i - 1])) || (gx < width - 1 && !isAirOrFluid(cells[i + 1])) ? 0.82 : 1;
+          const nearBot = gy < height - 1 && !isAirOrFluid(cells[i + width]) ? 0.84 : 1;
+          const ao = nearTop * nearSide * nearBot;
+
+          for (let sy = 0; sy < ART_SUB; sy++) {
+            const py = gy * ART_SUB + sy;
+            const rowOff = (pyBase + sy) * artW + pxBase;
+            for (let sx = 0; sx < ART_SUB; sx++) {
+              const px = gx * ART_SUB + sx;
+              const p = (rowOff + sx) * 4;
+
+              // 周期性拱形壁龛（每 56 像素宽一座微暗壁龛，形成室内纵深感）
+              const cellX = ((px % 56) + 56) % 56;
+              const cellY = ((py % 42) + 42) % 42;
+              const dxA = cellX - 28;
+              const dyA = cellY - 16;
+              let inAlcove = false;
+              let alcoveRim = false;
+              if (Math.abs(dxA) <= 10 && cellY >= 16 && cellY <= 34) {
+                inAlcove = true;
+                if (Math.abs(dxA) === 10 || cellY === 34) alcoveRim = true;
+              } else if (cellY >= 6 && cellY < 16) {
+                const r2 = dxA * dxA + (dyA * 1.1) * (dyA * 1.1);
+                if (r2 <= 100) {
+                  inAlcove = true;
+                  if (r2 >= 76) alcoveRim = true;
+                }
+              }
+
+              if (inAlcove) {
+                const c = alcoveRim ? bm.backWallHi : bm.alcoveBg;
+                const slat = !alcoveRim && py % 6 === 0 ? 0.8 : 1;
+                data[p] = Math.round(c[0] * slat * ao);
+                data[p + 1] = Math.round(c[1] * slat * ao);
+                data[p + 2] = Math.round(c[2] * slat * ao);
+                data[p + 3] = 232;
+              } else {
+                const rowH = 6;
+                const bRow = (py / rowH) | 0;
+                const bx = (px + (bRow & 1) * 6) % 12;
+                const by = py % rowH;
+                const isMortar = by === 0 || bx === 0;
+                const isHi = by === 1 && bx > 0;
+                const bTone = isMortar ? 1 : 0.9 + hash2(((px + (bRow & 1) * 6) / 12) | 0, bRow) * 0.18;
+                const base = isMortar ? bm.backWallLo : isHi ? bm.backWallHi : bm.backWall;
+                data[p] = Math.round(base[0] * bTone * ao);
+                data[p + 1] = Math.round(base[1] * bTone * ao);
+                data[p + 2] = Math.round(base[2] * bTone * ao);
+                data[p + 3] = 226;
+              }
+            }
+          }
           continue;
         }
 
+        const upE = gy > 0 ? isAirOrFluid(cells[i - width]) : false;
+        const dnE = gy < height - 1 ? isAirOrFluid(cells[i + width]) : false;
+        const lfE = gx > 0 ? isAirOrFluid(cells[i - 1]) : false;
+        const rtE = gx < width - 1 ? isAirOrFluid(cells[i + 1]) : false;
+
+        /* ── 2. DIRT：2px 精雕倒角岩壁 + 顶面风化壳 + Bayer 分层 + 裂纹矿脉 ── */
         if (mat === Material.DIRT) {
-          /* 三组材质变体：干岩（默认）/ 湿痕（偏冷、压暗）/ 锈斑（偏暖、提亮）
-             用坐标哈希选组，块状分布而不是逐格噪点 —— 知识块明确禁高频噪点。 */
-          /* 泥土色调：低频连贯场，不是逐格随机。
-             ------------------------------------------------------------------
-             之前用 dirtVariant[i] & 3 逐格取四档色 —— 那是【高频噪点】：
-             每 4px 换一次明度，整片岩壁读作彩色纸屑，而且相机一动就"沸腾"
-             （用户报的"整个地图的土在闪"就是这个）。
-             这同时违反了本文件里自己写的规则："知识块明确禁高频噪点做岩壁"。
+          // O(1) 动态深度采样（1..4 格），爆炸开洞时立刻实时重算外轮廓和深核压暗
+          let dCell = 4;
+          if (upE || dnE || lfE || rtE) {
+            dCell = 0;
+          } else if (
+            (gy > 1 && isAirOrFluid(cells[i - width * 2])) ||
+            (gy < height - 2 && isAirOrFluid(cells[i + width * 2])) ||
+            (gx > 1 && isAirOrFluid(cells[i - 2])) ||
+            (gx < width - 2 && isAirOrFluid(cells[i + 2]))
+          ) {
+            dCell = 1;
+          } else if (
+            (gy > 2 && isAirOrFluid(cells[i - width * 3])) ||
+            (gy < height - 3 && isAirOrFluid(cells[i + width * 3])) ||
+            (gx > 2 && isAirOrFluid(cells[i - 3])) ||
+            (gx < width - 3 && isAirOrFluid(cells[i + 3]))
+          ) {
+            dCell = 2;
+          } else if (
+            (gy > 3 && isAirOrFluid(cells[i - width * 4])) ||
+            (gy < height - 4 && isAirOrFluid(cells[i + width * 4])) ||
+            (gx > 3 && isAirOrFluid(cells[i - 4])) ||
+            (gx < width - 4 && isAirOrFluid(cells[i + 4]))
+          ) {
+            dCell = 3;
+          }
 
-             现在改用三层整数正弦叠加得到连续场：波长约 256 / 114 / 68 格，
-             相邻格基本同色，形成大片岩层而不是棋盘。相邻格色差 → 0，
-             亚像素位移下自然不再闪。 */
-          /* 在四档色之间【连续插值】，而不是选一档。
-             选档会在档位边界留硬边，整片岩壁读作迷彩斑块；
-             插值后是平滑过渡，硬边只剩"剖面明暗"那一层负责。 */
-          const t = field[i * 3];
-          const fp = Math.min(0.9999, Math.max(0, 1 - t)) * (palette.length - 1);
-          const lo = Math.floor(fp);
-          const hi = Math.min(palette.length - 1, lo + 1);
-          const fr = fp - lo;
-          const c0 = palette[lo];
-          const c1 = palette[hi];
-          const det = (field[i * 3 + 2] - 0.5) * 20;
-          let r = c0[0] + (c1[0] - c0[0]) * fr + det;
-          let g2 = c0[1] + (c1[1] - c0[1]) * fr + det;
-          let b = c0[2] + (c1[2] - c0[2]) * fr + det;
-          /* 这里原本还有一层 4×4 哈希做"锈/湿痕/煤灰"——
-             那是【第三层高频噪点】，而且与下面的污渍分级功能重复。
-             删掉：环境污渍统一由污渍通道（低频）负责，岩体只有连续色阶。 */
-          data[p] = r;
-          data[p + 1] = g2;
-          data[p + 2] = b;
-          data[p + 3] = 255;
-        } else if (mat === Material.BEDROCK) {
-          const shade = 34 + ((gx * 7 + gy * 13) % 12);
-          data[p] = shade;
-          data[p + 1] = shade + 2;
-          data[p + 2] = shade + 9;
-          data[p + 3] = 255;
-        } else if (mat === Material.BRICK) {
-          /* 砖：砌块 + 灰缝。色相由本层 surface 家族决定 ——
-             1 层是暖陶（矿井砌体），5 层是冷钢板（机械废都），6 层偏紫（深渊）。 */
-          const isMortar = gy % 3 === 0 || (gx + ((gy / 3) | 0) * 3) % 6 === 0;
-          if (isMortar) {
-            data[p] = sp.mortar[0];
-            data[p + 1] = sp.mortar[1];
-            data[p + 2] = sp.mortar[2];
-          } else {
-            const v = (gx + gy) % 18;
-            data[p] = sp.brick[0] + v;
-            data[p + 1] = sp.brick[1] + v;
-            data[p + 2] = sp.brick[2] + v;
-          }
-          data[p + 3] = 255;
-        } else if (mat === Material.WOOD) {
-          /* 木：明暗木纹，色相同样由 surface 决定 */
-          const grain = (gy % 2 === 0 ? 14 : 0) + ((gx * 5) % 10);
-          data[p] = sp.wood[0] + grain;
-          data[p + 1] = sp.wood[1] + Math.floor(grain * 0.6);
-          data[p + 2] = sp.wood[2];
-          data[p + 3] = 255;
-        } else if (mat === Material.RUIN_STONE) {
-          /* 遗迹石：青灰石 + 湿润处苔绿，裂缝压暗 */
-          const isCrack = gy % 4 === 0 || (gx % 7 === 0 && (gy & 1) === 0);
-          const mossy = gy > 0 && cells[i - width] === Material.EMPTY && gx % 3 !== 0;
-          /* 同样走 4×4 块面：石构是"砌体"，不该有逐格的彩色抖动。
-             遗迹石压到金属色的 0.55~0.78，让它读作承重石，不抢灯光的亮度。 */
-          const stoneBlock = (((gx >> 2) * 2654435761) ^ ((gy >> 2) * 40503)) >>> 0;
-          if (mossy) {
-            data[p] = Math.round(sp.metal[0] * 0.26 + 22);
-            data[p + 1] = Math.round(sp.metal[1] * 0.34 + 32);
-            data[p + 2] = Math.round(sp.metal[2] * 0.26 + 20);
-          } else {
-            /* 遗迹石压到金属色的 0.34~0.46：它是结构，不该和矿灯抢亮度。
-               块面变化只有 ±0.03，够读出不均质，不够读成噪点。 */
-            const k = isCrack ? 0.28 : 0.34 + (stoneBlock & 7) * 0.017;
-            data[p] = Math.min(255, Math.round(sp.metal[0] * k));
-            data[p + 1] = Math.min(255, Math.round(sp.metal[1] * k));
-            data[p + 2] = Math.min(255, Math.round(sp.metal[2] * k));
-          }
-          data[p + 3] = 255;
-        } else if (mat === Material.WATER) {
-          /* #3DA5FF 系 */
-          if (electrified[i] > 0 && ((i + flicker) & 1) === 0) {
-            data[p] = 255; data[p + 1] = 232; data[p + 2] = 120; data[p + 3] = 245;
-          } else {
-            data[p] = 61; data[p + 1] = 165; data[p + 2] = 255; data[p + 3] = 220;
-          }
-        } else if (mat === Material.OIL) {
-          /* #A855F7 系，压暗以显出油膜感 */
-          data[p] = 120; data[p + 1] = 62; data[p + 2] = 190; data[p + 3] = 240;
-        } else if (mat === Material.ACID) {
-          /* #7CFC4F */
-          data[p] = 124; data[p + 1] = 252; data[p + 2] = 79; data[p + 3] = 235;
-        } else if (mat === Material.FIRE) {
-          /* #FF6B35 系：核心偏黄，边缘偏橙 */
-          const hot = (life[i] + flicker) % 3 === 0;
-          data[p] = 255;
-          data[p + 1] = hot ? 214 : 107;
-          data[p + 2] = hot ? 96 : 53;
-          data[p + 3] = 248;
-        } else if (mat === Material.STEAM) {
-          data[p] = 199; data[p + 1] = 216; data[p + 2] = 232; data[p + 3] = 140;
-        }
+          const macro = field[i * 2];
+          const warp = field[i * 2 + 1] * 10;
 
-        /* ── 材质分级（知识块第 5 步第 3 级）──────────────────────
-           按层给砖石叠一层"污渍"，用整格块面而不是高频噪点：
-             1 层 煤灰：顶板积灰，越靠上越黑
-             2 层 湿痕：墙脚水渍，越靠下越深
-             4 层 霜迹：表面泛白
-             5 层 锈斑：金属氧化，暖褐竖向条纹
-             6 层 瘴气：紫黑渗蚀
-           伪随机用格坐标哈希，保证同种子稳定。 */
-        if (mat === Material.BRICK || mat === Material.RUIN_STONE || mat === Material.DIRT) {
-          /* 污渍也用【低频场】，不再用 4×4 哈希 ——
-             4×4 块每 16px 翻转一次，仍然是高频，和逐格噪点只是尺度不同，
-             相机一动照样"沸腾"。这里换成一独立的正弦场：
-             覆盖约 1/3 面积，但都是连续的大片，边缘还有渐变强度。 */
-          const sf = field[i * 3 + 1];
-          /* 只在大片区域叠污渍：强度随越界深度增长，边缘自然淡出 */
-          const noise = (sf - 0.54) / 0.46;
-          if (noise > 0) {
-            const bx = gx >> 2;
-            const relY = gy / height;
-            let tint = 0;
-            let tr = 0;
-            let tg = 0;
-            let tb = 0;
-            if (world.floor === 1) {
-              /* 煤灰：越靠上越重 */
-              tint = (1 - relY) * 0.22 * (0.6 + noise);
-              tr = 18; tg = 16; tb = 14;
-            } else if (world.floor === 2) {
-              /* 湿痕：越靠下越重 */
-              tint = relY * 0.22 * (0.6 + noise);
-              tr = 10; tg = 30; tb = 24;
-            } else if (world.floor === 4) {
-              tint = 0.14 * (0.6 + noise);
-              tr = 150; tg = 200; tb = 220;
-            } else if (world.floor === 5) {
-              /* 锈斑：竖向条纹感 */
-              const stripe = bx % 3 === 0 ? 1.4 : 0.6;
-              tint = 0.2 * stripe * (0.5 + noise);
-              tr = 92; tg = 40; tb = 14;
-            } else if (world.floor === 6) {
-              tint = 0.16 * (0.6 + noise);
-              tr = 60; tg = 20; tb = 84;
-            }
-            if (tint > 0.01) {
-              /* 上限从 0.24 收到 0.16：污渍是"暗示"，不该盖过岩体本色 */
-              const k = Math.min(0.21, tint);
-              data[p] = Math.round(data[p] * (1 - k) + tr * k);
-              data[p + 1] = Math.round(data[p + 1] * (1 - k) + tg * k);
-              data[p + 2] = Math.round(data[p + 2] * (1 - k) + tb * k);
+          for (let sy = 0; sy < ART_SUB; sy++) {
+            const py = gy * ART_SUB + sy;
+            const rowOff = (pyBase + sy) * artW + pxBase;
+            const subUpE = sy === 0 && upE;
+            const subDnE = sy === 1 && dnE;
+            for (let sx = 0; sx < ART_SUB; sx++) {
+              const px = gx * ART_SUB + sx;
+              const p = (rowOff + sx) * 4;
+              const subLfE = sx === 0 && lfE;
+              const subRtE = sx === 1 && rtE;
+
+              // 外凸 90° 岩角切 1px 倒角，轮廓有机圆润
+              if ((subUpE && subLfE) || (subUpE && subRtE) || (subDnE && subLfE) || (subDnE && subRtE)) {
+                data[p + 3] = 0;
+                continue;
+              }
+
+              // 下边与侧边 1px 深色剪影描边
+              if ((subDnE || subLfE || subRtE) && !upE) {
+                const oc = bm.rockPal[5];
+                data[p] = oc[0];
+                data[p + 1] = oc[1];
+                data[p + 2] = oc[2];
+                data[p + 3] = 255;
+                continue;
+              }
+
+              // 顶面 2px 受光风化表壳 + 苔藓/矿渣/晶霜点缀
+              if (upE) {
+                const useAccent = sy === 0 && ((macro > 0.56 && ((px + py) & 3) !== 0) || hash2(px >> 1, py) > 0.78);
+                const cc = useAccent ? bm.crustAccent : bm.rockPal[0];
+                const k = sy === 0 ? 1.0 : 0.91;
+                const jit = (hash2(px, py) - 0.5) * 12;
+                data[p] = Math.max(0, Math.min(255, Math.round(cc[0] * k + jit)));
+                data[p + 1] = Math.max(0, Math.min(255, Math.round(cc[1] * k + jit)));
+                data[p + 2] = Math.max(0, Math.min(255, Math.round(cc[2] * k + jit)));
+                data[p + 3] = 255;
+                continue;
+              }
+
+              // 主岩体：波浪岩层 + Bayer 4×4 抖动分级 + 64×64 手绘裂纹与矿脉
+              const bayer = BAYER4[py & 3][px & 3] * 0.0625;
+              const strata = Math.sin((py + warp) * 0.34) * 0.5 + 0.5;
+              const depthBand = Math.min(3.7, dCell * 0.85 + (1 - strata) * 0.75 + (1 - macro) * 0.65);
+              const palIdx = Math.max(1, Math.min(4, Math.floor(depthBand + (bayer - 0.5) * 0.85) + 1));
+              let r = bm.rockPal[palIdx][0];
+              let g2 = bm.rockPal[palIdx][1];
+              let b = bm.rockPal[palIdx][2];
+
+              const cm = cracks[((py & 63) << 6) + (px & 63)];
+              if (cm === -1 && dCell >= 1 && dCell <= 3) {
+                r = Math.round(r * 0.6);
+                g2 = Math.round(g2 * 0.6);
+                b = Math.round(b * 0.66);
+              } else if (cm === 1 && dCell >= 1 && dCell <= 3) {
+                r = Math.min(255, Math.round(r * 1.18 + 6));
+                g2 = Math.min(255, Math.round(g2 * 1.15 + 4));
+                b = Math.min(255, Math.round(b * 1.1 + 2));
+              } else if (cm === 2 && dCell >= 1 && dCell <= 3 && macro > 0.44) {
+                r = bm.oreColor[0];
+                g2 = bm.oreColor[1];
+                b = bm.oreColor[2];
+              }
+
+              data[p] = r;
+              data[p + 1] = g2;
+              data[p + 2] = b;
+              data[p + 3] = 255;
             }
           }
+          continue;
         }
 
-        /* ── 剖面明暗：横版看到的是岩体切面，不是平涂色块 ──────────
-           上方为空 = 这块是"地面/顶面"，受光；
-           下方为空 = 这块是"岩顶"，压暗；
-           左右为空 = 侧壁，轻微压暗。
-           这一步是让地形读起来像"被挖出来的"，而不是噪点堆。 */
-        if (mat !== Material.WATER && mat !== Material.OIL &&
-            mat !== Material.ACID && mat !== Material.FIRE && mat !== Material.STEAM && data[p + 3] > 0) {
-          const upEmpty = gy > 0 ? cells[i - width] === Material.EMPTY : false;
-          const downEmpty = gy < height - 1 ? cells[i + width] === Material.EMPTY : false;
-          const leftEmpty = gx > 0 ? cells[i - 1] === Material.EMPTY : false;
-          const rightEmpty = gx < width - 1 ? cells[i + 1] === Material.EMPTY : false;
-          let shade = 1;
-          if (upEmpty) shade = 1.22;
-          else if (downEmpty) shade = 0.7;
-          else if (leftEmpty && rightEmpty) shade = 0.86;
-          else if (leftEmpty) shade = 0.92;
-          else if (rightEmpty) shade = 0.84;
-          if (shade !== 1) {
-            data[p] = Math.min(255, Math.round(data[p] * shade));
-            data[p + 1] = Math.min(255, Math.round(data[p + 1] * shade));
-            data[p + 2] = Math.min(255, Math.round(data[p + 2] * shade));
+        /* ── 3. BRICK / RUIN_STONE：立体斜角砌体块 ──────────────────── */
+        if (mat === Material.BRICK || mat === Material.RUIN_STONE) {
+          const stoneScale = mat === Material.RUIN_STONE ? 0.7 : 1.0;
+          for (let sy = 0; sy < ART_SUB; sy++) {
+            const py = gy * ART_SUB + sy;
+            const rowOff = (pyBase + sy) * artW + pxBase;
+            const subDnE = sy === 1 && dnE;
+            const subUpE = sy === 0 && upE;
+            for (let sx = 0; sx < ART_SUB; sx++) {
+              const px = gx * ART_SUB + sx;
+              const p = (rowOff + sx) * 4;
+              if (subDnE && !upE) {
+                data[p] = 18;
+                data[p + 1] = 16;
+                data[p + 2] = 20;
+                data[p + 3] = 255;
+                continue;
+              }
+              const bh = 4;
+              const bw = 9;
+              const row = (py / bh) | 0;
+              const bxx = (px + (row & 1) * 4) % bw;
+              const byy = py % bh;
+              const isMortar = byy === 0 || bxx === 0;
+              const isHi = (byy === 1 && bxx > 0) || (bxx === 1 && byy > 0);
+              const isLo = byy === bh - 1 || bxx === bw - 1;
+              const bVar = 0.92 + hash2(((px + (row & 1) * 4) / bw) | 0, row) * 0.16;
+              const c = isMortar ? bm.brickMortar : isHi ? bm.brickHi : isLo ? bm.brickLo : bm.brickMid;
+
+              let r = c[0] * bVar * stoneScale;
+              let g2 = c[1] * bVar * stoneScale;
+              let b = c[2] * bVar * stoneScale;
+              if (subUpE) {
+                if (hash2(px >> 1, py) > 0.76) {
+                  r = bm.crustAccent[0];
+                  g2 = bm.crustAccent[1];
+                  b = bm.crustAccent[2];
+                } else {
+                  r = Math.min(255, r * 1.2 + 12);
+                  g2 = Math.min(255, g2 * 1.18 + 10);
+                  b = Math.min(255, b * 1.12 + 6);
+                }
+              }
+              data[p] = Math.max(0, Math.min(255, Math.round(r)));
+              data[p + 1] = Math.max(0, Math.min(255, Math.round(g2)));
+              data[p + 2] = Math.max(0, Math.min(255, Math.round(b)));
+              data[p + 3] = 255;
+            }
+          }
+          continue;
+        }
+
+        /* ── 4. WOOD：横木纹 + 暗缝 + 铆钉 ────────────────────────── */
+        if (mat === Material.WOOD) {
+          for (let sy = 0; sy < ART_SUB; sy++) {
+            const py = gy * ART_SUB + sy;
+            const rowOff = (pyBase + sy) * artW + pxBase;
+            for (let sx = 0; sx < ART_SUB; sx++) {
+              const px = gx * ART_SUB + sx;
+              const p = (rowOff + sx) * 4;
+              const isSeam = py % 4 === 0;
+              const isHi = py % 4 === 1 || (sy === 0 && upE);
+              const isNail = py % 4 === 2 && px % 11 === 0;
+              const c = isNail ? ([150, 160, 172] as const) : isSeam ? bm.timberLo : isHi ? bm.timberHi : bm.timberMid;
+              data[p] = c[0];
+              data[p + 1] = c[1];
+              data[p + 2] = c[2];
+              data[p + 3] = 255;
+            }
+          }
+          continue;
+        }
+
+        /* ── 5. BEDROCK：深色铆接重岩基座 ─────────────────────────── */
+        if (mat === Material.BEDROCK) {
+          for (let sy = 0; sy < ART_SUB; sy++) {
+            const py = gy * ART_SUB + sy;
+            const rowOff = (pyBase + sy) * artW + pxBase;
+            for (let sx = 0; sx < ART_SUB; sx++) {
+              const px = gx * ART_SUB + sx;
+              const p = (rowOff + sx) * 4;
+              const seam = px % 8 === 0 || py % 8 === 0;
+              const rivet = px % 8 === 2 && py % 8 === 2;
+              const base = seam ? 18 : rivet ? 52 : 28 + ((px + py) & 7);
+              data[p] = base;
+              data[p + 1] = base + 3;
+              data[p + 2] = base + 10;
+              data[p + 3] = 255;
+            }
+          }
+          continue;
+        }
+
+        /* ── 6. 液体与动态元素：水面波纹高光、油膜反光、酸液冒泡、火焰核心 ── */
+        hasAnimated = true;
+        const surfEmpty = gy > 0 && cells[i - width] === Material.EMPTY;
+
+        for (let sy = 0; sy < ART_SUB; sy++) {
+          const py = gy * ART_SUB + sy;
+          const rowOff = (pyBase + sy) * artW + pxBase;
+          for (let sx = 0; sx < ART_SUB; sx++) {
+            const px = gx * ART_SUB + sx;
+            const p = (rowOff + sx) * 4;
+
+            if (mat === Material.WATER) {
+              if (electrified[i] > 0 && ((px + py + flicker) & 3) === 0) {
+                data[p] = 255; data[p + 1] = 238; data[p + 2] = 136; data[p + 3] = 248;
+              } else if (surfEmpty && sy === 0) {
+                const glint = ((px + waveTick) % 14) < 3;
+                data[p] = glint ? 224 : 112;
+                data[p + 1] = glint ? 246 : 206;
+                data[p + 2] = 255;
+                data[p + 3] = 238;
+              } else {
+                const shimmer = ((px + py + waveTick) % 19) === 0 ? 18 : 0;
+                data[p] = 44 + shimmer;
+                data[p + 1] = 136 + shimmer;
+                data[p + 2] = 228;
+                data[p + 3] = 215;
+              }
+            } else if (mat === Material.OIL) {
+              if (surfEmpty && sy === 0) {
+                const sheen = ((px + waveTick) % 12) < 3;
+                data[p] = sheen ? 206 : 152;
+                data[p + 1] = sheen ? 132 : 82;
+                data[p + 2] = sheen ? 255 : 226;
+                data[p + 3] = 246;
+              } else {
+                data[p] = 72 + ((px + py) & 7);
+                data[p + 1] = 32;
+                data[p + 2] = 122 + ((px + py) & 7);
+                data[p + 3] = 242;
+              }
+            } else if (mat === Material.ACID) {
+              if (surfEmpty && sy === 0) {
+                const bub = ((px + waveTick) % 10) < 2;
+                data[p] = bub ? 228 : 152;
+                data[p + 1] = 255;
+                data[p + 2] = bub ? 186 : 104;
+                data[p + 3] = 244;
+              } else {
+                data[p] = 88;
+                data[p + 1] = 222;
+                data[p + 2] = 64;
+                data[p + 3] = 232;
+              }
+            } else if (mat === Material.FIRE) {
+              const hot = (life[i] + px + py + flicker) % 3 === 0;
+              data[p] = 255;
+              data[p + 1] = hot ? 226 : 112;
+              data[p + 2] = hot ? 118 : 42;
+              data[p + 3] = 250;
+            } else if (mat === Material.STEAM) {
+              data[p] = 206;
+              data[p + 1] = 224;
+              data[p + 2] = 240;
+              data[p + 3] = 126;
+            }
           }
         }
       }
     }
 
     this.offCtx.putImageData(this.imageData, 0, 0);
+    this.lastSyncKey = syncKey;
+    this.lastStartGx = startGx;
+    this.lastStartGy = startGy;
+    this.lastSyncFlicker = flicker;
+    this.viewportHasAnimated = hasAnimated;
     world.dirty = false;
   }
 
-  /* 地标信标：每栋大型建筑的顶部画一道缓慢脉动的光柱，
-     让玩家在远处就能看出"那边有东西"。 */
-  private drawLandmarkBeacons(ctx: CanvasRenderingContext2D, world: GridWorld, time: number): void {
-    /* 小型建筑：门口挂一盏矿灯，弱光、低矮，只作为"这里有个地方"的提示 */
+  /* ── 建筑内部结构细节：顶梁、斜撑与各层统一的隔间铁艺吊灯 ──────── */
+  private drawBuildingDetails(
+    ctx: CanvasRenderingContext2D,
+    world: GridWorld,
+    bm: BiomeVisual,
+    camX: number,
+    camY: number,
+    time: number
+  ): void {
+    const rgb = (c: [number, number, number]) => `rgb(${c[0]},${c[1]},${c[2]})`;
+    const viewRight = camX + WORLD_VIEW_WIDTH + 60;
+    const viewBot = camY + WORLD_VIEW_HEIGHT + 60;
+    const viewLeft = camX - 60;
+    const viewTop = camY - 60;
+
+    ctx.save();
     for (const b of world.placedBuildings) {
-      if (b.w >= 90) continue;
-      const cx = (b.gx + b.w / 2) * CELL_SIZE;
-      const top = b.gy * CELL_SIZE;
-      const flick = 0.55 + Math.sin(time * 3.2 + b.gx * 0.07) * 0.18;
-      const g2 = ctx.createRadialGradient(cx, top + 18, 2, cx, top + 18, 34);
-      g2.addColorStop(0, `rgba(255, 200, 110, ${flick * 0.5})`);
-      g2.addColorStop(1, 'rgba(255, 176, 46, 0)');
-      ctx.save();
-      ctx.fillStyle = g2;
-      ctx.fillRect(cx - 34, top - 16, 68, 68);
-      ctx.fillStyle = `rgba(255, 214, 140, ${flick})`;
-      ctx.beginPath();
-      ctx.arc(cx, top + 18, 3.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      if (b.w < 20 || b.h < 12) continue;
+      if (b.id === 'time_rift' || b.id === 'alien_dome' || b.id === 'crystal_pillar') continue;
+      const bx = b.gx * CELL_SIZE;
+      const by = b.gy * CELL_SIZE;
+      const bw = b.w * CELL_SIZE;
+      const bh = b.h * CELL_SIZE;
+      if (bx + bw < viewLeft || bx > viewRight || by + bh < viewTop || by > viewBot) continue;
+
+      // 寻找顶板正下方的空腔行，铺设精致木/钢横梁 + 斜撑角架
+      const beamGy = b.gy + 2;
+      if (beamGy < 5 || beamGy >= world.height - 5) continue;
+      for (let gx = b.gx + 2; gx < b.gx + b.w - 2; gx++) {
+        if (world.isSolid(gx, beamGy)) continue;
+        if (!world.isSolid(gx, beamGy - 1) && !world.isSolid(gx, beamGy - 2)) continue;
+        const wx = gx * CELL_SIZE;
+        const wy = beamGy * CELL_SIZE;
+        ctx.fillStyle = rgb(bm.timberLo);
+        ctx.fillRect(wx, wy, CELL_SIZE, 4);
+        ctx.fillStyle = rgb(bm.timberMid);
+        ctx.fillRect(wx, wy, CELL_SIZE, 2);
+        ctx.fillStyle = rgb(bm.timberHi);
+        ctx.fillRect(wx, wy, CELL_SIZE, 1);
+
+        const leftWall = world.isSolid(gx - 1, beamGy);
+        const rightWall = world.isSolid(gx + 1, beamGy);
+        if (leftWall && !world.isSolid(gx, beamGy + 1)) {
+          ctx.fillStyle = rgb(bm.timberLo);
+          ctx.fillRect(wx, wy + 4, 4, 4);
+          ctx.fillStyle = rgb(bm.timberHi);
+          ctx.fillRect(wx + 2, wy + 4, 2, 2);
+        }
+        if (rightWall && !world.isSolid(gx, beamGy + 1)) {
+          ctx.fillStyle = rgb(bm.timberLo);
+          ctx.fillRect(wx, wy + 4, 4, 4);
+          ctx.fillStyle = rgb(bm.timberHi);
+          ctx.fillRect(wx, wy + 4, 2, 2);
+        }
+      }
+
+      // 每隔约 34 格在建筑顶梁下垂挂一盏铁艺吊灯（保证全 6 层大厅都明亮立体）
+      const lampGy = b.gy + 4;
+      if (lampGy + 4 < world.height - 5) {
+        const span = Math.max(1, b.w - 16);
+        const count = Math.max(1, Math.min(6, Math.round(span / 36)));
+        for (let k = 0; k < count; k++) {
+          const lgx = Math.round(b.gx + 8 + ((k + 0.5) / count) * span);
+          if (world.isSolid(lgx, lampGy) || world.isSolid(lgx, lampGy + 1) || world.isSolid(lgx, lampGy + 2)) continue;
+          const cx = lgx * CELL_SIZE + 2;
+          const cy = lampGy * CELL_SIZE;
+          const flick = (Math.floor(time * 7 + lgx * 0.4) & 1) * 1;
+          ctx.fillStyle = '#0e131b';
+          ctx.fillRect(cx - 1, cy - 4, 2, 6);
+          ctx.fillStyle = '#64748b';
+          ctx.fillRect(cx - 1, cy - 3, 2, 2);
+          ctx.fillStyle = '#0b0e14';
+          ctx.fillRect(cx - 4, cy + 2, 8, 10);
+          ctx.fillStyle = '#64748b';
+          ctx.fillRect(cx - 4, cy + 2, 8, 2);
+          ctx.fillRect(cx - 4, cy + 10, 8, 2);
+          ctx.fillStyle = bm.lampHex;
+          ctx.fillRect(cx - 2, cy + 4, 4, 6);
+          ctx.fillStyle = '#fffbeb';
+          ctx.fillRect(cx - 1, cy + 5 + flick, 2, 3);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  /* ── 精雕装饰层：2px 铁艺吊灯、细铁链、管道、挂旗与晶簇 ─────────── */
+  private drawDecorLayer(
+    ctx: CanvasRenderingContext2D,
+    world: GridWorld,
+    bm: BiomeVisual,
+    camX: number,
+    camY: number,
+    time: number
+  ): void {
+    const startGx = Math.floor(camX / CELL_SIZE) - 10;
+    const startGy = Math.floor(camY / CELL_SIZE) - 10;
+    const endGx = startGx + Math.ceil(WORLD_VIEW_WIDTH / CELL_SIZE) + 20;
+    const endGy = startGy + Math.ceil(WORLD_VIEW_HEIGHT / CELL_SIZE) + 20;
+
+    ctx.save();
+    for (const d of world.decor) {
+      if (d.gx > endGx || d.gy > endGy || d.gx + 10 < startGx || d.gy + 10 < startGy) continue;
+      this.paintDecor(ctx, world, bm, d, time);
+    }
+    ctx.restore();
+  }
+
+  private paintDecor(
+    ctx: CanvasRenderingContext2D,
+    world: GridWorld,
+    bm: BiomeVisual,
+    d: DecorSprite,
+    time: number
+  ): void {
+    const wx = d.gx * CELL_SIZE;
+    const wy = d.gy * CELL_SIZE;
+
+    /* 发光类与高频棋盘类装饰替换为精雕 2px 像素件（依然严格检查空腔，地形破坏自动隐藏） */
+    if (d.kind === 'lamp' || d.kind === 'sconce' || d.kind === 'path_lamp') {
+      if (world.isSolid(d.gx + 1, d.gy + 1)) return;
+      const cx = wx + 6;
+      const cy = wy + 4;
+      const isPath = d.kind === 'path_lamp';
+      const flameCol = isPath ? '#3da5ff' : bm.lampHex;
+      const coreCol = isPath ? '#e0f2fe' : '#fffbeb';
+      const flick = (Math.floor(time * 7 + d.gx * 0.5) & 1) * 2;
+      ctx.globalAlpha = 1;
+      // 细吊链
+      if (d.kind === 'lamp') {
+        ctx.fillStyle = '#0e131b';
+        ctx.fillRect(cx - 1, wy, 2, 4);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(cx - 1, wy + 1, 2, 2);
+      }
+      // 铁艺灯笼框
+      ctx.fillStyle = '#0b0e14';
+      ctx.fillRect(cx - 4, cy, 8, 12);
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(cx - 4, cy, 8, 2);
+      ctx.fillRect(cx - 4, cy + 10, 8, 2);
+      // 灯芯火焰
+      ctx.fillStyle = flameCol;
+      ctx.fillRect(cx - 2, cy + 2, 4, 8);
+      ctx.fillStyle = coreCol;
+      ctx.fillRect(cx - 1, cy + 3 + flick * 0.5, 2, 4);
+      return;
     }
 
-    for (const b of world.placedBuildings) {
-      if (b.w < 90) continue;
-      const cx = (b.gx + b.w / 2) * CELL_SIZE;
-      const top = b.gy * CELL_SIZE;
-      const pulse = 0.35 + Math.sin(time * 1.4 + b.gx * 0.01) * 0.22;
-      const grad = ctx.createLinearGradient(cx, top - 120, cx, top + 40);
-      grad.addColorStop(0, `rgba(255, 176, 46, 0)`);
-      grad.addColorStop(0.55, `rgba(255, 176, 46, ${pulse * 0.5})`);
-      grad.addColorStop(1, `rgba(255, 214, 120, ${pulse})`);
-      ctx.save();
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.moveTo(cx - 26, top + 40);
-      ctx.lineTo(cx - 6, top - 120);
-      ctx.lineTo(cx + 6, top - 120);
-      ctx.lineTo(cx + 26, top + 40);
-      ctx.closePath();
-      ctx.fill();
-      // 底部扩散环
-      ctx.strokeStyle = `rgba(255, 214, 120, ${pulse * 0.8})`;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.ellipse(cx, top + 40, 40 + Math.sin(time * 2) * 8, 10, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
+    if (d.kind === 'chain') {
+      if (world.isSolid(d.gx + 1, d.gy)) return;
+      ctx.globalAlpha = 0.85;
+      const cx = wx + 5;
+      for (let r = 0; r < 5; r++) {
+        if (world.isSolid(d.gx + 1, d.gy + r)) break;
+        ctx.fillStyle = '#0e131b';
+        ctx.fillRect(cx - 1, wy + r * 4, 4, 4);
+        ctx.fillStyle = r % 2 === 0 ? '#64748b' : '#94a3b8';
+        ctx.fillRect(cx, wy + r * 4 + 1, 2, 2);
+      }
+      return;
+    }
+
+    if (d.kind === 'banner') {
+      if (world.isSolid(d.gx + 1, d.gy + 1)) return;
+      ctx.globalAlpha = 0.92;
+      ctx.fillStyle = '#0d1016';
+      ctx.fillRect(wx, wy, 14, 22);
+      ctx.fillStyle = bm.bannerTrim;
+      ctx.fillRect(wx, wy, 14, 3);
+      ctx.fillStyle = bm.bannerColor;
+      ctx.fillRect(wx + 2, wy + 3, 10, 15);
+      ctx.fillRect(wx + 2, wy + 18, 4, 4);
+      ctx.fillRect(wx + 8, wy + 18, 4, 3);
+      ctx.fillStyle = bm.bannerTrim;
+      ctx.fillRect(wx + 6, wy + 6, 2, 8);
+      ctx.fillRect(wx + 4, wy + 9, 6, 2);
+      return;
+    }
+
+    if (d.kind === 'crystal_shard') {
+      if (world.isSolid(d.gx + 1, d.gy + 2)) return;
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#0b1420';
+      ctx.fillRect(wx + 2, wy + 2, 8, 16);
+      ctx.fillStyle = '#0891b2';
+      ctx.fillRect(wx + 4, wy + 4, 4, 12);
+      ctx.fillStyle = '#67e8f9';
+      ctx.fillRect(wx + 5, wy + 3, 2, 10);
+      ctx.fillStyle = '#ecfeff';
+      ctx.fillRect(wx + 5, wy + 5, 2, 4);
+      return;
+    }
+
+    // 其余装饰按紧凑像素绘制并降低高频刺眼度
+    const size = decorSize(d.kind);
+    ctx.globalAlpha = d.layer === 'back' ? 0.68 : 0.92;
+    for (let r = 0; r < size.h; r++) {
+      for (let c = 0; c < size.w; c++) {
+        const ch = decorCharAt(d.kind, r, c);
+        if (!ch) continue;
+        const gx = d.gx + c;
+        const gy = d.gy + r;
+        if (world.isSolid(gx, gy)) continue;
+        const col = DECOR_PALETTE[ch];
+        if (!col) continue;
+        // 格栅/齿轮/刻痕按 2px 精细线绘制，避免变成大块马赛克
+        if (d.kind === 'grate' || d.kind === 'tally' || d.kind === 'gear') {
+          ctx.fillStyle = '#0e131a';
+          ctx.fillRect(gx * CELL_SIZE, gy * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+          ctx.fillStyle = col;
+          ctx.fillRect(gx * CELL_SIZE + 1, gy * CELL_SIZE + 1, 2, 2);
+        } else {
+          ctx.fillStyle = col;
+          ctx.fillRect(gx * CELL_SIZE, gy * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+        }
+      }
     }
   }
 
-  /* 地面杂物：按格坐标做确定性哈希，同一格永远同一件东西。
-     知识块要求"每屏不超过 2~3 处叙事细节"，所以只在稀疏位置画。 */
-  /* 叙事细节（知识块第 5 步第 4 级）：每屏 2~3 处，解释"谁在这里、发生了什么"。
-     全部用 2~4 个像素方块构成，不放高对比装饰，不挡交互点。 */
+  /* ── 2D 动态 Multiply 光照贴图 ─────────────────────────────────── */
+  private applyDynamicLighting(
+    ctx: CanvasRenderingContext2D,
+    state: RenderState,
+    bm: BiomeVisual,
+    camX: number,
+    camY: number
+  ): void {
+    const { world, player, props, enemies, projectiles, beams, time } = state;
+    const lCtx = this.lightCtx;
+    const lw = this.lightW;
+    const lh = this.lightH;
+    const sx = lw / WORLD_VIEW_WIDTH;
+    const sy = lh / WORLD_VIEW_HEIGHT;
+
+    // 1. 环境基础光（1 层地表开阔天光自动提亮，地下保持冷暖氛围且保证清晰可读）
+    let ar = bm.ambientLight[0];
+    let ag = bm.ambientLight[1];
+    let ab = bm.ambientLight[2];
+    if (world.floor === 1 && !world.isSubRegion && camY < 220) {
+      const skyT = Math.max(0, Math.min(1, 1 - camY / 220));
+      ar = Math.round(ar + (205 - ar) * skyT);
+      ag = Math.round(ag + (212 - ag) * skyT);
+      ab = Math.round(ab + (228 - ab) * skyT);
+    }
+
+    lCtx.globalCompositeOperation = 'source-over';
+    lCtx.fillStyle = `rgb(${ar},${ag},${ab})`;
+    lCtx.fillRect(0, 0, lw, lh);
+
+    lCtx.globalCompositeOperation = 'lighter';
+
+    const addLight = (wx: number, wy: number, radiusWorld: number, rgb: readonly [number, number, number], str: number) => {
+      const lx = (wx - camX) * sx;
+      const ly = (wy - camY) * sy;
+      const r = radiusWorld * sx;
+      if (lx + r < 0 || lx - r > lw || ly + r < 0 || ly - r > lh) return;
+      const g = lCtx.createRadialGradient(lx, ly, 0.5, lx, ly, r);
+      g.addColorStop(0, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${str.toFixed(3)})`);
+      g.addColorStop(0.5, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${(str * 0.42).toFixed(3)})`);
+      g.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
+      lCtx.fillStyle = g;
+      lCtx.fillRect(lx - r, ly - r, r * 2, r * 2);
+    };
+
+    // 2. 主角个人视野光晕 + 360° 精准定向头灯光锥
+    const pcx = player.x + player.width * 0.5;
+    const pcy = player.y + player.height * 0.5;
+    addLight(pcx, pcy, 155, [218, 228, 245], 0.72);
+
+    const facing = Math.cos(player.aimAngle) >= 0 ? 1 : -1;
+    const hlWx = pcx + facing * 5;
+    const hlWy = player.y + 4;
+    const hlx = (hlWx - camX) * sx;
+    const hly = (hlWy - camY) * sy;
+    const beamLen = 175 * sx;
+    const tipX = hlx + Math.cos(player.aimAngle) * beamLen;
+    const tipY = hly + Math.sin(player.aimAngle) * beamLen;
+    const coneG = lCtx.createLinearGradient(hlx, hly, tipX, tipY);
+    coneG.addColorStop(0, 'rgba(255, 244, 206, 0.85)');
+    coneG.addColorStop(0.6, 'rgba(255, 228, 164, 0.34)');
+    coneG.addColorStop(1, 'rgba(255, 224, 152, 0)');
+    lCtx.fillStyle = coneG;
+    lCtx.beginPath();
+    lCtx.moveTo(hlx, hly);
+    lCtx.lineTo(hlx + Math.cos(player.aimAngle - 0.32) * beamLen, hly + Math.sin(player.aimAngle - 0.32) * beamLen);
+    lCtx.lineTo(hlx + Math.cos(player.aimAngle + 0.32) * beamLen, hly + Math.sin(player.aimAngle + 0.32) * beamLen);
+    lCtx.closePath();
+    lCtx.fill();
+
+    if (player.jetpackActive) {
+      addLight(pcx, player.y + player.height + 4, 65, [255, 138, 48], 0.75);
+    }
+
+    // 3. 建筑内吊灯/壁灯/路灯/晶簇 + 内置大厅吊灯（让全 6 层建筑都拥有温暖光池）
+    let lampCount = 0;
+    const startGx = Math.floor(camX / CELL_SIZE) - 24;
+    const startGy = Math.floor(camY / CELL_SIZE) - 24;
+    const endGx = startGx + Math.ceil(WORLD_VIEW_WIDTH / CELL_SIZE) + 48;
+    const endGy = startGy + Math.ceil(WORLD_VIEW_HEIGHT / CELL_SIZE) + 48;
+
+    for (const b of world.placedBuildings) {
+      if (b.w < 20 || b.h < 12) continue;
+      if (b.id === 'time_rift' || b.id === 'alien_dome' || b.id === 'crystal_pillar') continue;
+      if (b.gx + b.w < startGx || b.gx > endGx || b.gy + b.h < startGy || b.gy > endGy) continue;
+      const lampGy = b.gy + 5;
+      const span = Math.max(1, b.w - 16);
+      const count = Math.max(1, Math.min(6, Math.round(span / 36)));
+      for (let k = 0; k < count; k++) {
+        const lgx = Math.round(b.gx + 8 + ((k + 0.5) / count) * span);
+        if (world.isSolid(lgx, lampGy)) continue;
+        const flick = 0.9 + Math.sin(time * 3.6 + lgx * 0.27) * 0.1;
+        addLight(lgx * CELL_SIZE + 2, lampGy * CELL_SIZE + 4, 128, bm.lampRgb, 0.96 * flick);
+      }
+    }
+
+    for (const d of world.decor) {
+      if (lampCount >= 24) break;
+      if (!LIGHT_DECOR.has(d.kind)) continue;
+      if (d.gx < startGx || d.gx > endGx || d.gy < startGy || d.gy > endGy) continue;
+      if (world.isSolid(d.gx, d.gy)) continue;
+      const flick = 0.88 + Math.sin(time * 3.8 + d.gx * 0.31 + d.gy * 0.13) * 0.12;
+      const col: readonly [number, number, number] =
+        d.kind === 'path_lamp' ? [74, 184, 255] : d.kind === 'crystal_shard' ? [104, 236, 248] : bm.lampRgb;
+      addLight(d.gx * CELL_SIZE + 6, d.gy * CELL_SIZE + 8, d.kind === 'crystal_shard' ? 78 : 112, col, 0.92 * flick);
+      lampCount++;
+    }
+
+    // 4. 交互物件光源（宝箱、下行者、未读档案、元素晶簇、传送门、密室门）
+    for (const prop of props) {
+      const cx = prop.x + prop.width * 0.5;
+      const cy = prop.y + prop.height * 0.5;
+      if (prop.kind === 'chest' && !prop.opened) {
+        addLight(cx, cy, 74, [255, 208, 102], 0.65);
+      } else if (prop.kind === 'descender') {
+        addLight(cx, cy, 92, [74, 184, 255], 0.82);
+      } else if (prop.kind === 'archive' && !prop.opened) {
+        addLight(cx, cy, 56, [255, 184, 68], 0.58);
+      } else if (prop.kind === 'geode_ion') {
+        addLight(cx, cy, 62, [102, 232, 249], 0.62);
+      } else if (prop.kind === 'geode_acid') {
+        addLight(cx, cy, 62, [154, 242, 86], 0.58);
+      }
+    }
+
+    if (!world.isSubRegion) {
+      const portal = world.gridToWorldCenter(world.portalCell.x, world.portalCell.y);
+      addLight(portal.x, portal.y, 110, state.portalUnlocked ? [74, 198, 255] : [140, 160, 190], state.portalUnlocked ? 0.88 : 0.42);
+    }
+    const vault = world.gridToWorldCenter(world.vaultEntryCell.x, world.vaultEntryCell.y);
+    addLight(vault.x, vault.y, 92, world.isSubRegion ? [74, 198, 255] : [255, 184, 68], 0.72);
+
+    // 5. 战斗光源：弹幕、激光、燃烧敌人与 Boss
+    for (let i = 0; i < Math.min(projectiles.length, 20); i++) {
+      const pr = projectiles[i];
+      addLight(pr.x, pr.y, 44, this.hexToRgb(pr.color, [255, 210, 120]), 0.65);
+    }
+    for (const beam of beams) {
+      addLight((beam.x1 + beam.x2) * 0.5, (beam.y1 + beam.y2) * 0.5, 95, this.hexToRgb(beam.color, [120, 220, 255]), 0.75);
+    }
+    for (const e of enemies) {
+      if (e.def.isBoss || e.statuses.burning > 0 || e.statuses.electrified > 0) {
+        const cx = e.x + e.def.width * 0.5;
+        const cy = e.y + e.def.height * 0.5;
+        const col: readonly [number, number, number] =
+          e.statuses.electrified > 0 ? [255, 234, 118] : e.def.kind === 'abyss' ? [184, 132, 255] : [255, 116, 56];
+        addLight(cx, cy, e.def.isBoss ? 128 : 54, col, e.def.isBoss ? 0.86 : 0.55);
+      }
+    }
+
+    // 6. 粗采样视口内的火焰 / 强酸 / 带电水塘，让元素反应真实照亮周围岩壁
+    let envLights = 0;
+    const gx0 = Math.max(4, Math.floor(camX / CELL_SIZE));
+    const gy0 = Math.max(4, Math.floor(camY / CELL_SIZE));
+    const gx1 = Math.min(world.width - 5, gx0 + Math.ceil(WORLD_VIEW_WIDTH / CELL_SIZE));
+    const gy1 = Math.min(world.height - 5, gy0 + Math.ceil(WORLD_VIEW_HEIGHT / CELL_SIZE));
+    for (let gy = gy0; gy < gy1 && envLights < 18; gy += 8) {
+      const row = gy * world.width;
+      for (let gx = gx0; gx < gx1 && envLights < 18; gx += 8) {
+        const idx = row + gx;
+        const m = world.cells[idx] as Material;
+        if (m === Material.FIRE) {
+          addLight(gx * CELL_SIZE, gy * CELL_SIZE, 86, [255, 124, 48], 0.85);
+          envLights++;
+        } else if (m === Material.ACID) {
+          addLight(gx * CELL_SIZE, gy * CELL_SIZE, 64, [132, 245, 86], 0.5);
+          envLights++;
+        } else if (m === Material.WATER && world.electrified[idx] > 0) {
+          addLight(gx * CELL_SIZE, gy * CELL_SIZE, 74, [255, 236, 128], 0.72);
+          envLights++;
+        }
+      }
+    }
+
+    // 7. Multiply 叠合到世界画面
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(this.lightCanvas, 0, 0, WORLD_VIEW_WIDTH, WORLD_VIEW_HEIGHT);
+    ctx.restore();
+  }
+
+  /* ── 极克制的头灯体积微光束 ────────────────────────────────────── */
+  private drawHeadlampBeamHaze(ctx: CanvasRenderingContext2D, player: RenderPlayer): void {
+    const pcx = player.x + player.width * 0.5;
+    const facing = Math.cos(player.aimAngle) >= 0 ? 1 : -1;
+    const hlx = pcx + facing * 5;
+    const hly = player.y + 4;
+    const len = 120;
+    const grad = ctx.createLinearGradient(hlx, hly, hlx + Math.cos(player.aimAngle) * len, hly + Math.sin(player.aimAngle) * len);
+    grad.addColorStop(0, 'rgba(255, 242, 198, 0.14)');
+    grad.addColorStop(0.55, 'rgba(255, 232, 176, 0.05)');
+    grad.addColorStop(1, 'rgba(255, 224, 152, 0)');
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(hlx, hly);
+    ctx.lineTo(hlx + Math.cos(player.aimAngle - 0.24) * len, hly + Math.sin(player.aimAngle - 0.24) * len);
+    ctx.lineTo(hlx + Math.cos(player.aimAngle + 0.24) * len, hly + Math.sin(player.aimAngle + 0.24) * len);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /* ── 紧凑灯芯微光（替代原版超大雾团，不糊墙面也不盖字） ────────── */
+  private drawLampCoreGlows(
+    ctx: CanvasRenderingContext2D,
+    world: GridWorld,
+    bm: BiomeVisual,
+    camX: number,
+    camY: number,
+    time: number
+  ): void {
+    const startGx = Math.floor(camX / CELL_SIZE) - 10;
+    const startGy = Math.floor(camY / CELL_SIZE) - 10;
+    const endGx = startGx + Math.ceil(WORLD_VIEW_WIDTH / CELL_SIZE) + 20;
+    const endGy = startGy + Math.ceil(WORLD_VIEW_HEIGHT / CELL_SIZE) + 20;
+    let drawn = 0;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const b of world.placedBuildings) {
+      if (b.w < 20 || b.h < 12) continue;
+      if (b.id === 'time_rift' || b.id === 'alien_dome' || b.id === 'crystal_pillar') continue;
+      if (b.gx + b.w < startGx || b.gx > endGx || b.gy + b.h < startGy || b.gy > endGy) continue;
+      const lampGy = b.gy + 4;
+      const span = Math.max(1, b.w - 16);
+      const count = Math.max(1, Math.min(6, Math.round(span / 36)));
+      for (let k = 0; k < count; k++) {
+        const lgx = Math.round(b.gx + 8 + ((k + 0.5) / count) * span);
+        if (world.isSolid(lgx, lampGy + 1)) continue;
+        const cx = lgx * CELL_SIZE + 2;
+        const cy = lampGy * CELL_SIZE + 7;
+        const flick = 0.88 + Math.sin(time * 3.6 + lgx * 0.27) * 0.12;
+        const r = 22;
+        const grad = ctx.createRadialGradient(cx, cy, 1, cx, cy, r);
+        grad.addColorStop(0, `rgba(${bm.lampRgb[0]},${bm.lampRgb[1]},${bm.lampRgb[2]},${(0.32 * flick).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${bm.lampRgb[0]},${bm.lampRgb[1]},${bm.lampRgb[2]},0)`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+      }
+    }
+    for (const d of world.decor) {
+      if (drawn >= 16) break;
+      if (!LIGHT_DECOR.has(d.kind)) continue;
+      if (d.gx < startGx || d.gx > endGx || d.gy < startGy || d.gy > endGy) continue;
+      if (world.isSolid(d.gx, d.gy)) continue;
+      const cx = d.gx * CELL_SIZE + 6;
+      const cy = d.gy * CELL_SIZE + 9;
+      const flick = 0.85 + Math.sin(time * 3.4 + d.gx * 0.31) * 0.15;
+      const col = d.kind === 'path_lamp' ? [61, 165, 255] : d.kind === 'crystal_shard' ? [103, 232, 249] : bm.lampRgb;
+      const r = 20;
+      const grad = ctx.createRadialGradient(cx, cy, 1, cx, cy, r);
+      grad.addColorStop(0, `rgba(${col[0]},${col[1]},${col[2]},${(0.32 * flick).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${col[0]},${col[1]},${col[2]},0)`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+      drawn++;
+    }
+    ctx.restore();
+  }
+
+  /* ── 地标光束：干净的体积天窗光柱 + 漂浮像素星火 ────────────────── */
+  private drawLandmarkBeacons(
+    ctx: CanvasRenderingContext2D,
+    world: GridWorld,
+    bm: BiomeVisual,
+    camX: number,
+    camY: number,
+    time: number
+  ): void {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+
+    for (const b of world.placedBuildings) {
+      const cx = (b.gx + b.w / 2) * CELL_SIZE;
+      const top = b.gy * CELL_SIZE;
+      if (cx < camX - 120 || cx > camX + WORLD_VIEW_WIDTH + 120 || top < camY - 160 || top > camY + WORLD_VIEW_HEIGHT + 160) {
+        continue;
+      }
+
+      if (b.w < 90) {
+        // 小型建筑：门楣暖色像素星点
+        const flick = 0.65 + Math.sin(time * 3.2 + b.gx * 0.07) * 0.2;
+        const g = ctx.createRadialGradient(cx, top + 14, 1, cx, top + 14, 22);
+        g.addColorStop(0, `rgba(${bm.lampRgb[0]},${bm.lampRgb[1]},${bm.lampRgb[2]},${(0.28 * flick).toFixed(3)})`);
+        g.addColorStop(1, `rgba(${bm.lampRgb[0]},${bm.lampRgb[1]},${bm.lampRgb[2]},0)`);
+        ctx.fillStyle = g;
+        ctx.fillRect(cx - 22, top - 8, 44, 44);
+        continue;
+      }
+
+      // 大型地标：柔和体积光柱 + 上升像素微尘
+      const shaftH = 128;
+      const grad = ctx.createLinearGradient(cx, top - shaftH, cx, top + 36);
+      grad.addColorStop(0, `rgba(${bm.shaftRgb[0]},${bm.shaftRgb[1]},${bm.shaftRgb[2]},0)`);
+      grad.addColorStop(0.5, `rgba(${bm.shaftRgb[0]},${bm.shaftRgb[1]},${bm.shaftRgb[2]},0.14)`);
+      grad.addColorStop(1, `rgba(${bm.shaftRgb[0]},${bm.shaftRgb[1]},${bm.shaftRgb[2]},0.04)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(cx - 14, top - shaftH);
+      ctx.lineTo(cx + 14, top - shaftH);
+      ctx.lineTo(cx + 30, top + 36);
+      ctx.lineTo(cx - 30, top + 36);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = `rgba(${bm.shaftRgb[0]},${bm.shaftRgb[1]},${bm.shaftRgb[2]},0.72)`;
+      for (let k = 0; k < 5; k++) {
+        const sy = top + 16 - ((time * 24 + k * 27) % (shaftH + 10));
+        const sx = cx - 12 + k * 6 + Math.sin(time * 2 + k) * 2;
+        ctx.fillRect(Math.round(sx), Math.round(sy), 2, 2);
+      }
+    }
+    ctx.restore();
+  }
+
+  /* ── 地面叙事细节与碎石 ────────────────────────────────────────── */
   private drawNarrativeProps(ctx: CanvasRenderingContext2D, world: GridWorld, camX: number, camY: number): void {
     const startGx = Math.floor(camX / CELL_SIZE);
     const startGy = Math.floor(camY / CELL_SIZE);
-    const cols = Math.ceil(VIEWPORT_WIDTH / CELL_SIZE);
-    const rows = Math.ceil(VIEWPORT_HEIGHT / CELL_SIZE);
+    const cols = Math.ceil(WORLD_VIEW_WIDTH / CELL_SIZE);
+    const rows = Math.ceil(WORLD_VIEW_HEIGHT / CELL_SIZE);
 
     for (let gy = startGy; gy < startGy + rows; gy += 9) {
       for (let gx = startGx; gx < startGx + cols; gx += 13) {
         if (gx < 2 || gy < 2 || gx >= world.width - 2 || gy >= world.height - 2) continue;
-        /* 必须落在"可站立面"上：本格空、下方实心 */
         if (world.isSolid(gx, gy) || !world.isSolid(gx, gy + 1)) continue;
         const hash = ((gx * 2654435761) ^ (gy * 40503)) >>> 0;
         const kind = hash % 5;
         const wx = gx * CELL_SIZE;
         const wy = gy * CELL_SIZE;
         ctx.save();
-        ctx.globalAlpha = 0.72;
+        ctx.globalAlpha = 0.85;
         if (kind === 0) {
-          /* 遗骸：一小段骨白 */
+          ctx.fillStyle = '#0e1118';
+          ctx.fillRect(wx, wy + 1, 10, 4);
           ctx.fillStyle = '#d8d2c4';
-          ctx.fillRect(wx + 2, wy + 8, 6, 2);
-          ctx.fillRect(wx + 1, wy + 10, 2, 2);
-          ctx.fillRect(wx + 7, wy + 10, 2, 2);
+          ctx.fillRect(wx + 2, wy + 2, 6, 2);
+          ctx.fillRect(wx + 1, wy + 3, 2, 1);
+          ctx.fillRect(wx + 7, wy + 3, 2, 1);
         } else if (kind === 1) {
-          /* 丢弃的镐：木柄 + 铁头 */
+          ctx.fillStyle = '#0e1118';
+          ctx.fillRect(wx, wy - 5, 10, 10);
           ctx.fillStyle = '#7a5230';
-          ctx.fillRect(wx + 3, wy + 4, 2, 10);
+          ctx.fillRect(wx + 4, wy - 3, 2, 7);
           ctx.fillStyle = '#9aa7b4';
-          ctx.fillRect(wx + 1, wy + 3, 8, 2);
+          ctx.fillRect(wx + 1, wy - 4, 8, 2);
         } else if (kind === 2) {
-          /* 封条：褪色红漆十字 */
-          ctx.fillStyle = 'rgba(180, 60, 50, 0.75)';
-          ctx.fillRect(wx + 3, wy + 6, 8, 1);
-          ctx.fillRect(wx + 6, wy + 3, 1, 8);
+          ctx.fillStyle = 'rgba(180, 60, 50, 0.8)';
+          ctx.fillRect(wx + 2, wy, 8, 2);
+          ctx.fillRect(wx + 5, wy - 3, 2, 7);
         } else if (kind === 3) {
-          /* 碎石堆 */
-          ctx.fillStyle = '#6b6259';
-          ctx.fillRect(wx + 2, wy + 10, 3, 2);
-          ctx.fillRect(wx + 6, wy + 9, 3, 3);
-          ctx.fillRect(wx + 4, wy + 11, 2, 1);
+          ctx.fillStyle = '#0e1118';
+          ctx.fillRect(wx + 1, wy + 1, 9, 4);
+          ctx.fillStyle = '#786e64';
+          ctx.fillRect(wx + 2, wy + 2, 3, 2);
+          ctx.fillRect(wx + 6, wy + 1, 3, 3);
         } else {
-          /* 刻痕计数：三道竖线，暗示有人在这等过 */
-          ctx.fillStyle = 'rgba(200, 210, 220, 0.5)';
-          ctx.fillRect(wx + 2, wy + 5, 1, 7);
-          ctx.fillRect(wx + 5, wy + 5, 1, 7);
-          ctx.fillRect(wx + 8, wy + 5, 1, 7);
+          ctx.fillStyle = 'rgba(200, 210, 220, 0.55)';
+          ctx.fillRect(wx + 2, wy - 2, 1, 6);
+          ctx.fillRect(wx + 5, wy - 2, 1, 6);
+          ctx.fillRect(wx + 8, wy - 2, 1, 6);
         }
         ctx.restore();
       }
@@ -1158,46 +1951,42 @@ export class Renderer {
     void time;
     const cx0 = Math.floor(this.clutterCamX / CELL_SIZE);
     const cy0 = Math.floor(this.clutterCamY / CELL_SIZE);
-    const cols = Math.ceil(VIEWPORT_WIDTH / CELL_SIZE) + 2;
-    const rows = Math.ceil(VIEWPORT_HEIGHT / CELL_SIZE) + 2;
+    const cols = Math.ceil(WORLD_VIEW_WIDTH / CELL_SIZE) + 2;
+    const rows = Math.ceil(WORLD_VIEW_HEIGHT / CELL_SIZE) + 2;
 
     for (let gy = cy0; gy < cy0 + rows; gy++) {
       for (let gx = cx0; gx < cx0 + cols; gx++) {
         if (!world.inBounds(gx, gy)) continue;
         const h = ((gx * 73856093) ^ (gy * 19349663)) >>> 0;
-        if (h % 97 !== 0) continue;                    // 稀疏
+        if (h % 97 !== 0) continue;
         if (world.get(gx, gy) !== Material.EMPTY) continue;
-        if (!world.isSolid(gx, gy + 1)) continue;      // 只贴地
+        if (!world.isSolid(gx, gy + 1)) continue;
         const wx = gx * CELL_SIZE;
         const wy = gy * CELL_SIZE;
         const kind = (h >>> 8) % 3;
-        ctx.save();
         if (kind === 0) {
-          /* 碎石堆 */
-          ctx.fillStyle = 'rgba(148, 130, 108, 0.75)';
-          ctx.fillRect(wx + 1, wy + 3, 2, 1);
-          ctx.fillRect(wx + 4, wy + 2, 1, 2);
+          ctx.fillStyle = 'rgba(148, 130, 108, 0.8)';
+          ctx.fillRect(wx, wy + 2, 4, 2);
+          ctx.fillRect(wx + 4, wy + 3, 2, 1);
         } else if (kind === 1) {
-          /* 骸骨：两根短骨 + 一个头点 */
-          ctx.fillStyle = 'rgba(205, 200, 186, 0.7)';
-          ctx.fillRect(wx + 1, wy + 3, 6, 1);
-          ctx.fillRect(wx + 7, wy + 2, 2, 2);
+          ctx.fillStyle = 'rgba(210, 204, 190, 0.78)';
+          ctx.fillRect(wx + 1, wy + 2, 6, 2);
+          ctx.fillRect(wx + 7, wy + 1, 2, 3);
         } else {
-          /* 苔斑 / 渗水痕：随层变色 */
-          const moss = world.floor === 4 ? 'rgba(79, 216, 232, 0.22)' : 'rgba(110, 150, 100, 0.22)';
-          ctx.fillStyle = moss;
-          ctx.fillRect(wx, wy + 3, 4, 1);
+          ctx.fillStyle = world.floor === 4 ? 'rgba(79, 216, 232, 0.28)' : 'rgba(116, 162, 102, 0.28)';
+          ctx.fillRect(wx, wy + 2, 6, 2);
         }
-        ctx.restore();
       }
     }
   }
 
+  /* ── 遗迹密室拱门 ──────────────────────────────────────────────── */
   private drawVaultDoorway(ctx: CanvasRenderingContext2D, world: GridWorld, time: number): void {
     const center = world.gridToWorldCenter(world.vaultEntryCell.x, world.vaultEntryCell.y);
     const glow = 0.55 + Math.sin(time * 4) * 0.2;
     ctx.save();
-    // Carved stone archway doorway
+    ctx.fillStyle = '#090c12';
+    ctx.fillRect(center.x - 16, center.y - 22, 32, 36);
     ctx.fillStyle = world.isSubRegion ? '#0c4a6e' : '#451a03';
     ctx.fillRect(center.x - 14, center.y - 20, 28, 32);
     ctx.strokeStyle = world.isSubRegion ? '#38bdf8' : '#f59e0b';
@@ -1205,21 +1994,22 @@ export class Renderer {
     ctx.strokeRect(center.x - 14, center.y - 20, 28, 32);
 
     ctx.fillStyle = world.isSubRegion
-      ? `rgba(56, 189, 248, ${glow * 0.45})`
-      : `rgba(251, 191, 36, ${glow * 0.45})`;
+      ? `rgba(56, 189, 248, ${glow * 0.55})`
+      : `rgba(251, 191, 36, ${glow * 0.55})`;
     ctx.fillRect(center.x - 10, center.y - 16, 20, 26);
-
-    ctx.font = 'bold 10px ui-sans-serif, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = world.isSubRegion ? '#7dd3fc' : '#fde68a';
-    ctx.fillText(
-      world.isSubRegion ? '[E] 返回主区域' : '[E] 遗迹密室入口',
-      center.x,
-      center.y - 26
-    );
     ctx.restore();
+
+    this.pendingBadges.push({
+      wx: center.x,
+      wy: center.y - 30,
+      keyText: 'E',
+      label: world.isSubRegion ? '返回主区域' : '遗迹密室',
+      borderColor: world.isSubRegion ? 'rgba(56, 189, 248, 0.85)' : 'rgba(251, 191, 36, 0.85)',
+      keyColor: world.isSubRegion ? '#38bdf8' : '#ffb02e',
+    });
   }
 
+  /* ── 井梯传送门 ────────────────────────────────────────────────── */
   private drawPortal(
     ctx: CanvasRenderingContext2D,
     world: GridWorld,
@@ -1227,111 +2017,97 @@ export class Renderer {
     time: number
   ): void {
     const center = world.gridToWorldCenter(world.portalCell.x, world.portalCell.y);
-    const pulse = 1 + Math.sin(time * 5) * 0.12;
-    const radius = 18 * pulse;
+    const pulse = 1 + Math.sin(time * 5) * 0.1;
+    const radius = 17 * pulse;
 
     ctx.save();
     ctx.beginPath();
-    ctx.arc(center.x, center.y, radius + 6, 0, Math.PI * 2);
+    ctx.arc(center.x, center.y, radius + 5, 0, Math.PI * 2);
     ctx.fillStyle = unlocked ? 'rgba(56, 189, 248, 0.22)' : 'rgba(148, 163, 184, 0.12)';
     ctx.fill();
 
     ctx.beginPath();
     ctx.arc(center.x, center.y, radius, 0, Math.PI * 2);
     ctx.strokeStyle = unlocked ? '#38bdf8' : '#64748b';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 2.5;
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(center.x, center.y, radius * 0.55, 0, Math.PI * 2);
+    ctx.arc(center.x, center.y, radius * 0.56, 0, Math.PI * 2);
     ctx.fillStyle = unlocked ? '#a855f7' : '#334155';
     ctx.fill();
-
-    ctx.font = 'bold 11px ui-sans-serif, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = unlocked ? '#bae6fd' : '#94a3b8';
-    ctx.fillText(unlocked ? '[E / 靠近] 传送门' : '清敌解锁传送门', center.x, center.y - radius - 10);
     ctx.restore();
+
+    this.pendingBadges.push({
+      wx: center.x,
+      wy: center.y - radius - 14,
+      keyText: unlocked ? 'E' : '!',
+      label: unlocked ? '下层井梯' : '清敌解锁',
+      borderColor: unlocked ? 'rgba(56, 189, 248, 0.88)' : 'rgba(148, 163, 184, 0.6)',
+      keyColor: unlocked ? '#38bdf8' : '#94a3b8',
+    });
   }
 
+  /* ── 精雕场景道具（深色像素描边 + 高光体积） ───────────────────── */
   private drawProp(ctx: CanvasRenderingContext2D, prop: WorldProp, time: number): void {
     const cx = prop.x + prop.width * 0.5;
     const cy = prop.y + prop.height * 0.5;
     ctx.save();
 
     if (prop.kind === 'oil_barrel') {
-      // Cylindrical hazard barrel with rims & flame stripe
+      const x = Math.round(prop.x);
+      const y = Math.round(prop.y);
+      ctx.fillStyle = '#0b0a12';
+      ctx.fillRect(x - 1, y - 1, prop.width + 2, prop.height + 2);
       ctx.fillStyle = '#581c87';
-      ctx.fillRect(prop.x + 1, prop.y + 2, prop.width - 2, prop.height - 4);
+      ctx.fillRect(x + 1, y + 2, prop.width - 2, prop.height - 4);
+      ctx.fillStyle = '#7e22ce';
+      ctx.fillRect(x + 2, y + 3, 5, prop.height - 6);
       ctx.fillStyle = '#a855f7';
-      ctx.fillRect(prop.x, prop.y, prop.width, 3);
-      ctx.fillRect(prop.x, prop.y + prop.height - 3, prop.width, 3);
-      // Hazard yellow band
+      ctx.fillRect(x, y, prop.width, 3);
+      ctx.fillRect(x, y + prop.height - 3, prop.width, 3);
       ctx.fillStyle = '#facc15';
-      ctx.fillRect(prop.x + 1, cy - 3, prop.width - 2, 6);
-      ctx.font = 'bold 9px ui-sans-serif, sans-serif';
-      ctx.textAlign = 'center';
+      ctx.fillRect(x + 1, Math.round(cy) - 3, prop.width - 2, 6);
       ctx.fillStyle = '#1e1b4b';
-      ctx.fillText('油', cx, cy + 3);
+      ctx.fillRect(x + 4, Math.round(cy) - 3, 2, 6);
+      ctx.fillRect(x + prop.width - 6, Math.round(cy) - 3, 2, 6);
     } else if (prop.kind === 'water_sac') {
-      // Teardrop translucent water bladder
-      ctx.fillStyle = 'rgba(14, 165, 233, 0.82)';
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.9)';
       ctx.beginPath();
       ctx.moveTo(cx, prop.y);
-      ctx.bezierCurveTo(
-        prop.x + prop.width + 2,
-        cy,
-        prop.x + prop.width,
-        prop.y + prop.height,
-        cx,
-        prop.y + prop.height
-      );
-      ctx.bezierCurveTo(
-        prop.x,
-        prop.y + prop.height,
-        prop.x - 2,
-        cy,
-        cx,
-        prop.y
-      );
+      ctx.bezierCurveTo(prop.x + prop.width + 2, cy, prop.x + prop.width, prop.y + prop.height, cx, prop.y + prop.height);
+      ctx.bezierCurveTo(prop.x, prop.y + prop.height, prop.x - 2, cy, cx, prop.y);
       ctx.fill();
-      ctx.strokeStyle = '#bae6fd';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#082f49';
+      ctx.lineWidth = 2;
       ctx.stroke();
-      ctx.fillStyle = 'rgba(255,255,255,0.65)';
-      ctx.fillRect(cx - 4, cy - 2, 3, 4);
-      ctx.font = 'bold 9px ui-sans-serif, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText('水', cx, cy + 5);
-    } else if (prop.kind === 'acid_tank') {
-      // Glass vat with metallic caps and bubbling green acid
-      ctx.fillStyle = 'rgba(20, 83, 45, 0.85)';
-      ctx.fillRect(prop.x + 2, prop.y + 3, prop.width - 4, prop.height - 6);
-      const bubbleY = prop.y + prop.height - 5 - ((time * 18) % Math.max(4, prop.height - 9));
-      ctx.fillStyle = '#4ade80';
-      ctx.fillRect(prop.x + 3, cy - 2, prop.width - 6, prop.height * 0.45);
-      ctx.fillStyle = '#bbf7d0';
-      ctx.beginPath();
-      ctx.arc(cx - 2, bubbleY, 2, 0, Math.PI * 2);
-      ctx.fill();
-      // Metal top & bottom caps
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillRect(prop.x, prop.y, prop.width, 3);
-      ctx.fillRect(prop.x, prop.y + prop.height - 3, prop.width, 3);
-      ctx.strokeStyle = '#86efac';
+      ctx.strokeStyle = '#bae6fd';
       ctx.lineWidth = 1;
-      ctx.strokeRect(prop.x + 2, prop.y + 3, prop.width - 4, prop.height - 6);
-      ctx.font = 'bold 9px ui-sans-serif, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#052e16';
-      ctx.fillText('酸', cx, cy + 4);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.fillRect(Math.round(cx - 4), Math.round(cy - 2), 3, 4);
+    } else if (prop.kind === 'acid_tank') {
+      const x = Math.round(prop.x);
+      const y = Math.round(prop.y);
+      ctx.fillStyle = '#09120c';
+      ctx.fillRect(x - 1, y - 1, prop.width + 2, prop.height + 2);
+      ctx.fillStyle = '#14532d';
+      ctx.fillRect(x + 2, y + 3, prop.width - 4, prop.height - 6);
+      const bubbleY = y + prop.height - 5 - ((time * 18) % Math.max(4, prop.height - 9));
+      ctx.fillStyle = '#4ade80';
+      ctx.fillRect(x + 3, Math.round(cy - 1), prop.width - 6, Math.round(prop.height * 0.44));
+      ctx.fillStyle = '#bbf7d0';
+      ctx.fillRect(Math.round(cx - 2), Math.round(bubbleY), 2, 2);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(x, y, prop.width, 3);
+      ctx.fillRect(x, y + prop.height - 3, prop.width, 3);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(x + 1, y, prop.width - 2, 1);
     } else if (prop.kind === 'geode_ion' || prop.kind === 'geode_acid') {
-      // 元素矿晶：六棱晶体 + 内部脉冲，炸开前有明显蓄能感
       const isIon = prop.kind === 'geode_ion';
       const core = isIon ? '#67e8f9' : '#a3e635';
       const edge = isIon ? '#0e7490' : '#3f6212';
-      const pulse = 0.55 + Math.sin(time * 3 + prop.id) * 0.25;
+      const pulse = 0.65 + Math.sin(time * 3 + prop.id) * 0.25;
       ctx.fillStyle = edge;
       ctx.beginPath();
       for (let k = 0; k < 6; k++) {
@@ -1343,6 +2119,9 @@ export class Renderer {
       }
       ctx.closePath();
       ctx.fill();
+      ctx.strokeStyle = '#090c12';
+      ctx.lineWidth = 2;
+      ctx.stroke();
       ctx.fillStyle = core;
       ctx.globalAlpha = pulse;
       ctx.beginPath();
@@ -1359,143 +2138,200 @@ export class Renderer {
       ctx.strokeStyle = core;
       ctx.lineWidth = 1;
       ctx.stroke();
-      ctx.font = 'bold 9px ui-sans-serif, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = core;
-      ctx.fillText(isIon ? '电' : '酸', cx, cy + 3);
     } else if (prop.kind === 'descender') {
-      /* 下行者：一个人形剪影，脚下一线冷光。
-         他永远背对玩家、朝下走 —— 所以画成"没有脸"。 */
-      const breath = Math.sin(time * 1.7) * 1.2;
-      /* 先在他身后铺一道冷雾：黑身体压在亮底上才读得出"人"的形状。
-         4px 一格的尺度上，靠调亮身体是没用的，只能靠背景反差。 */
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const halo = ctx.createRadialGradient(cx, prop.y + prop.height * 0.45, 2, cx, prop.y + prop.height * 0.45, 34);
-      halo.addColorStop(0, 'rgba(40, 92, 138, 0.34)');
-      halo.addColorStop(0.55, 'rgba(28, 62, 96, 0.18)');
-      halo.addColorStop(1, 'rgba(20, 44, 70, 0)');
-      ctx.fillStyle = halo;
-      ctx.fillRect(cx - 34, prop.y - 24, 68, prop.height + 40);
-      ctx.restore();
+      // 精雕斗篷下行者 + 脚下符文石座 + 上升冷蓝符文微粒
+      const breath = Math.round(Math.sin(time * 1.8) * 0.8);
+      const sc = 1.65;
+      const drawW = 12 * sc;
+      const drawH = 16 * sc;
+      const ox = Math.round(cx - drawW * 0.5);
+      const oy = Math.round(prop.y + prop.height - drawH + breath);
 
-      /* 身体：比背景亮一档，否则整片黑里只剩一团光 */
-      ctx.fillStyle = '#161f2b';
-      ctx.fillRect(prop.x + 4, prop.y + 8, prop.width - 8, prop.height - 8);
-      /* 头 */
-      ctx.fillStyle = '#1b2534';
-      ctx.fillRect(prop.x + 6, prop.y + 1 + breath, prop.width - 12, 7);
-      /* 左缘轮廓光 + 肩线：让他读成"人"，而不是一块石头 */
-      ctx.fillStyle = 'rgba(61, 165, 255, 0.5)';
-      ctx.fillRect(prop.x + 4, prop.y + 8, 1, prop.height - 8);
-      ctx.fillStyle = 'rgba(61, 165, 255, 0.62)';
-      ctx.fillRect(prop.x + 4, prop.y + 8 + breath, prop.width - 8, 1);
-      /* 垂下的手臂：一条更暗的竖线，制造侧影 */
-      ctx.fillStyle = 'rgba(8, 12, 18, 0.75)';
-      ctx.fillRect(prop.x + prop.width - 6, prop.y + 12, 2, prop.height - 16);
-      /* 脚下：地板在他脚下长出来的那道线 */
-      ctx.fillStyle = 'rgba(61, 165, 255, 0.35)';
-      ctx.fillRect(prop.x - 2, prop.y + prop.height - 1, prop.width + 4, 1);
-      /* 交互提示：未交易时头顶一颗弱光 */
+      // 石座与符文线
+      ctx.fillStyle = '#090d14';
+      ctx.fillRect(Math.round(cx - 14), Math.round(prop.y + prop.height - 2), 28, 3);
+      ctx.fillStyle = '#3da5ff';
+      ctx.fillRect(Math.round(cx - 11), Math.round(prop.y + prop.height - 2), 22, 1.5);
+
+      this.drawPixelMatrix(ctx, DESCENDER_ROWS, DESCENDER_PAL, ox, oy, sc);
+
+      for (let k = 0; k < 4; k++) {
+        const rx = cx - 8 + k * 5 + Math.sin(time * 2 + k) * 2;
+        const ry = prop.y + prop.height - 4 - ((time * 16 + k * 11) % 30);
+        ctx.fillStyle = k % 2 === 0 ? '#7dd3fc' : '#38bdf8';
+        ctx.fillRect(Math.round(rx), Math.round(ry), 2, 2);
+      }
+
       if (!prop.opened) {
-        const pulse = 0.4 + Math.sin(time * 2.2) * 0.2;
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        const g = ctx.createRadialGradient(cx, prop.y - 2, 1, cx, prop.y - 2, 26);
-        g.addColorStop(0, 'rgba(61,165,255,' + pulse.toFixed(2) + ')');
-        g.addColorStop(1, 'rgba(61,165,255,0)');
-        ctx.fillStyle = g;
-        ctx.fillRect(cx - 26, prop.y - 28, 52, 52);
-        ctx.restore();
+        this.pendingBadges.push({
+          wx: cx,
+          wy: oy - 12,
+          keyText: 'E',
+          label: '下行者',
+          borderColor: 'rgba(61, 165, 255, 0.85)',
+          keyColor: '#3da5ff',
+        });
       }
     } else if (prop.kind === 'archive') {
-      /* 档案：一支立着的金属筒，顶上一圈琥珀灯。
-         没读过时呼吸式闪，读过就熄 —— 玩家一眼能看出还剩几份。 */
+      const x = Math.round(prop.x);
+      const y = Math.round(prop.y);
       const lit = !prop.opened;
+      ctx.fillStyle = '#090c12';
+      ctx.fillRect(x + 1, y + 1, prop.width - 2, prop.height - 1);
       ctx.fillStyle = '#2a333f';
-      ctx.fillRect(prop.x + 3, prop.y + 4, prop.width - 6, prop.height - 6);
-      ctx.fillStyle = '#8f9aa6';
-      ctx.fillRect(prop.x + 3, prop.y + 4, prop.width - 6, 2);
-      ctx.fillRect(prop.x + 3, prop.y + prop.height - 4, prop.width - 6, 2);
-      ctx.fillStyle = '#39424d';
-      ctx.fillRect(cx - 1, prop.y + 7, 2, prop.height - 12);
+      ctx.fillRect(x + 3, y + 4, prop.width - 6, prop.height - 6);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(x + 2, y + 3, prop.width - 4, 2);
+      ctx.fillRect(x + 2, y + prop.height - 4, prop.width - 4, 2);
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(Math.round(cx - 1), y + 6, 2, prop.height - 11);
       if (lit) {
-        const pulse = 0.55 + Math.sin(time * 3.4) * 0.25;
-        ctx.fillStyle = 'rgba(255,176,46,' + pulse.toFixed(2) + ')';
-        ctx.fillRect(cx - 3, prop.y + 1, 6, 3);
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        const grad = ctx.createRadialGradient(cx, prop.y + 2, 1, cx, prop.y + 2, 20);
-        grad.addColorStop(0, 'rgba(255,176,46,' + (pulse * 0.4).toFixed(2) + ')');
-        grad.addColorStop(1, 'rgba(255,176,46,0)');
-        ctx.fillStyle = grad;
-        ctx.fillRect(cx - 20, prop.y - 18, 40, 40);
-        ctx.restore();
+        const pulse = 0.6 + Math.sin(time * 3.4) * 0.3;
+        ctx.fillStyle = `rgba(255, 196, 72, ${pulse.toFixed(2)})`;
+        ctx.fillRect(Math.round(cx - 3), y, 6, 3);
+        this.pendingBadges.push({
+          wx: cx,
+          wy: y - 10,
+          keyText: 'E',
+          label: '档案',
+          borderColor: 'rgba(255, 176, 46, 0.8)',
+          keyColor: '#ffb02e',
+        });
       }
     } else if (prop.kind === 'chest') {
-      /* 宝箱有两种外观，随层深切换：
-           ruined（1~2 层）：残破木箱 —— 深褐、铁箍生锈、盖子歪
-           ornate （3+ 层）：华丽金属箱 —— 冷金、镶边、盖顶有宝石
-         宝箱变精致本身就是"你走得更深了"的视觉信号。 */
       const ornate = prop.chestStyle !== 'ruined';
-      const body = prop.opened ? '#475569' : ornate ? '#7c5a12' : '#5a3a1a';
-      const lid = prop.opened ? '#64748b' : ornate ? '#d4a017' : '#8b5a2b';
-      const edge = prop.opened ? '#94a3b8' : ornate ? '#fde68a' : '#a16207';
-      ctx.fillStyle = body;
-      ctx.fillRect(prop.x, prop.y + 5, prop.width, prop.height - 5);
-      ctx.fillStyle = lid;
-      ctx.beginPath();
-      /* 残破箱盖左低右高（歪的），华丽箱是正圆弧 */
-      if (ornate) {
-        ctx.roundRect(prop.x - 1, prop.y, prop.width + 2, 7, 3);
-      } else {
-        ctx.moveTo(prop.x - 1, prop.y + 7);
-        ctx.lineTo(prop.x - 1, prop.y + 3);
-        ctx.lineTo(prop.x + prop.width * 0.55, prop.y);
-        ctx.lineTo(prop.x + prop.width + 1, prop.y + 3);
-        ctx.lineTo(prop.x + prop.width + 1, prop.y + 7);
-        ctx.closePath();
-      }
-      ctx.fill();
-      ctx.strokeStyle = edge;
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(prop.x, prop.y + 4, prop.width, prop.height - 4);
-      /* 华丽箱：盖顶一颗宝石 + 竖向镶边 */
-      if (ornate && !prop.opened) {
-        ctx.fillStyle = '#7dd3fc';
-        ctx.fillRect(cx - 2, prop.y + 1, 4, 4);
-        ctx.fillStyle = 'rgba(253, 230, 138, 0.85)';
-        ctx.fillRect(prop.x + 3, prop.y + 6, 1, prop.height - 8);
-        ctx.fillRect(prop.x + prop.width - 4, prop.y + 6, 1, prop.height - 8);
-      }
+      const pal: Record<string, string> = prop.opened
+        ? { '4': '#0b0e14', g: '#64748b', '1': '#475569', '0': '#334155', '2': '#94a3b8', y: '#cbd5e1' }
+        : ornate
+          ? { '4': '#0c0a0e', g: '#eab308', '1': '#a16207', '0': '#713f12', '2': '#fde68a', y: '#67e8f9' }
+          : { '4': '#0c0a0e', g: '#c9882c', '1': '#8c5319', '0': '#5e3510', '2': '#64748b', y: '#fef08a' };
+      const sc = 1.65;
+      const drawW = 14 * sc;
+      const drawH = 9 * sc;
+      const ox = Math.round(cx - drawW * 0.5);
+      const oy = Math.round(prop.y + prop.height - drawH);
+
+      // 石底座
+      ctx.fillStyle = '#0e1118';
+      ctx.fillRect(ox - 2, Math.round(prop.y + prop.height - 2), Math.round(drawW) + 4, 3);
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(ox, Math.round(prop.y + prop.height - 2), Math.round(drawW), 1.5);
+
+      this.drawPixelMatrix(ctx, CHEST_ROWS, pal, ox, oy, sc);
+
       if (!prop.opened) {
-        /* 交互点局部光：方法论里的"交互点必须有局部亮光" */
-        const glow = 0.4 + Math.sin(time * 2.4 + prop.id) * 0.16;
-        const gg = ctx.createRadialGradient(cx, cy, 2, cx, cy, 30);
-        gg.addColorStop(0, `rgba(255, 214, 120, ${glow})`);
-        gg.addColorStop(1, 'rgba(255, 176, 46, 0)');
-        ctx.save();
-        ctx.fillStyle = gg;
-        ctx.fillRect(cx - 30, cy - 30, 60, 60);
-        ctx.restore();
-        ctx.fillStyle = '#fef08a';
-        ctx.fillRect(cx - 2, prop.y + 5, 4, 5);
-        ctx.font = 'bold 10px ui-sans-serif, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#fde047';
-        ctx.fillText('[E] 宝箱', cx, prop.y - 5);
+        // 定时 4 角星高光闪点
+        const gp = (time * 1.5 + prop.id * 0.7) % 2.4;
+        if (gp < 0.45) {
+          ctx.fillStyle = '#fef9c3';
+          ctx.fillRect(ox + 5, oy + 2, 6, 2);
+          ctx.fillRect(ox + 7, oy, 2, 6);
+        }
+        this.pendingBadges.push({
+          wx: cx,
+          wy: oy - 12,
+          keyText: 'E',
+          label: '宝箱',
+          borderColor: 'rgba(255, 198, 88, 0.88)',
+          keyColor: '#ffb02e',
+        });
       }
     }
     ctx.restore();
   }
 
+  /* ── 通用像素矩阵绘制辅助 ──────────────────────────────────────── */
+  private drawPixelMatrix(
+    ctx: CanvasRenderingContext2D,
+    rows: readonly string[],
+    palette: Record<string, string>,
+    ox: number,
+    oy: number,
+    scale: number
+  ): void {
+    const sz = Math.ceil(scale);
+    for (let r = 0; r < rows.length; r++) {
+      const line = rows[r];
+      for (let c = 0; c < line.length; c++) {
+        const col = palette[line[c]];
+        if (!col) continue;
+        ctx.fillStyle = col;
+        ctx.fillRect(Math.round(ox + c * scale), Math.round(oy + r * scale), sz, sz);
+      }
+    }
+  }
 
-  /* ── 矩阵敌人的绘制 ──────────────────────────────────────────
-     每个字符 = SPRITE_SCALE×SPRITE_SCALE 实际像素。不做任何插值，
-     不做抗锯齿 —— 像素画的清晰度来自"块是硬的"。
+  /* ── 精雕外骨骼矿工主角 + 360° 武器朝向 ────────────────────────── */
+  private drawPlayer(
+    ctx: CanvasRenderingContext2D,
+    player: RenderPlayer,
+    hurtFlash: number,
+    time: number
+  ): void {
+    const { x, y, width, height, aimAngle, weaponColor, weaponId, jetpackActive, invulnTimer, statuses } = player;
+    const cx = x + width * 0.5;
+    const facingRight = Math.cos(aimAngle) >= 0;
+    const bob = Math.sin(time * 3.4) > 0.6 ? 1 : 0;
 
-     两帧交替（每 0.22s 换一帧）做出呼吸；受击时整块叠白闪，
-     死亡前的濒死状态把整体压暗并偏红。 */
+    ctx.save();
+    if (invulnTimer > 0 && Math.floor(time * 20) % 2 === 0) {
+      ctx.globalAlpha = 0.55;
+    }
+
+    // 脚下接地投影
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    ctx.fillRect(Math.round(cx - 8), Math.round(y + height - 1), 16, 2);
+
+    // 喷气背包尾焰
+    if (jetpackActive) {
+      const fh = 7 + Math.sin(time * 42) * 3;
+      const jetX = facingRight ? x + 1 : x + width - 6;
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(Math.round(jetX), Math.round(y + height - 2), 5, Math.round(fh));
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(Math.round(jetX + 1), Math.round(y + height - 2), 3, Math.round(fh * 0.55));
+    }
+
+    // 精雕矿工外骨骼精灵（原生朝左，朝右时水平镜像翻转）
+    const sc = 1.65;
+    const drawW = 12 * sc;
+    const drawH = 14 * sc;
+    const ox = Math.round(cx - drawW * 0.5);
+    const oy = Math.round(y + height - drawH + bob);
+    const pal = hurtFlash > 0.2 ? EXO_MINER_HURT_PAL : EXO_MINER_PAL;
+
+    if (!facingRight) {
+      this.drawPixelMatrix(ctx, EXO_MINER_ROWS, pal, ox, oy, sc);
+    } else {
+      ctx.save();
+      ctx.translate(Math.round(cx * 2), 0);
+      ctx.scale(-1, 1);
+      this.drawPixelMatrix(ctx, EXO_MINER_ROWS, pal, ox, oy, sc);
+      ctx.restore();
+    }
+
+    this.drawStatusOutline(ctx, x, y, width, height, statuses);
+
+    // 瞄准武器：朝左时纵向翻转防止倒置，略微前移不遮挡头盔与护目镜
+    const wcy = y + height * 0.52 + bob;
+    ctx.translate(Math.round(cx + Math.cos(aimAngle) * 3), Math.round(wcy + Math.sin(aimAngle) * 2));
+    ctx.rotate(aimAngle);
+    if (!facingRight) ctx.scale(1, -1);
+
+    const sprite = WEAPON_SPRITES[weaponId] ?? null;
+    if (sprite) {
+      const mh2 = sprite.rows.length;
+      const mw2 = mh2 > 0 ? sprite.rows[0].length : 32;
+      const wsc = 1.5;
+      drawWeaponSprite(ctx, sprite, -(mw2 * wsc) * 0.36, -(mh2 * wsc) * 0.5, wsc);
+    } else {
+      ctx.fillStyle = weaponColor;
+      ctx.fillRect(2, -2.5, 14, 5);
+    }
+    ctx.restore();
+  }
+
+  /* ── 矩阵敌人绘制（保留全部 2px 像素精灵） ─────────────────────── */
   private drawEnemySprite(
     ctx: CanvasRenderingContext2D,
     enemy: RenderEnemy,
@@ -1503,11 +2339,9 @@ export class Renderer {
     time: number
   ): void {
     const { def, x, y, hp, maxHp, hitFlash } = enemy;
-    /* 帧：受击时冻结在第 0 帧，避免"挨打还在喘气"的滑稽感 */
     const frameIdx = hitFlash > 0 ? 0 : Math.floor(time / 0.22) % sprite.frames.length;
     const rows = sprite.frames[frameIdx] ?? sprite.frames[0];
 
-    /* 精灵居中在敌人的碰撞盒上，并允许略微溢出（像素画需要轮廓空间） */
     const drawW = sprite.w * SPRITE_SCALE;
     const drawH = sprite.h * SPRITE_SCALE;
     const ox = Math.round(x + (def.width - drawW) / 2);
@@ -1523,10 +2357,7 @@ export class Renderer {
         let color = sprite.palette[ch];
         if (!color) continue;
         if (hitFlash > 0) color = '#ffffff';
-        else if (lowHp) {
-          /* 濒死：压暗并把暖色往血红推，玩家能"看出它快死了" */
-          color = this.shiftToward(color, '#ef4444', 0.35);
-        }
+        else if (lowHp) color = this.shiftToward(color, '#ef4444', 0.35);
         ctx.fillStyle = color;
         ctx.fillRect(ox + c * SPRITE_SCALE, oy + r * SPRITE_SCALE, SPRITE_SCALE, SPRITE_SCALE);
       }
@@ -1534,7 +2365,6 @@ export class Renderer {
     ctx.restore();
   }
 
-  /* '#rrggbb' 朝 target 混色，t=0 原色，t=1 全目标色 */
   private shiftToward(hex: string, target: string, t: number): string {
     const a = hex.replace('#', '');
     const b = target.replace('#', '');
@@ -1548,13 +2378,7 @@ export class Renderer {
     return '#' + mix(0) + mix(2) + mix(4);
   }
 
-  /* 状态特效叠在精灵之上：燃烧火苗、感电电弧、腐蚀气泡。
-     画在精灵外框，不遮挡本体像素。 */
-  private drawEnemyStatusFx(
-    ctx: CanvasRenderingContext2D,
-    enemy: RenderEnemy,
-    time: number
-  ): void {
+  private drawEnemyStatusFx(ctx: CanvasRenderingContext2D, enemy: RenderEnemy, time: number): void {
     const { def, x, y, statuses } = enemy;
     const cx = x + def.width * 0.5;
     const cy = y + def.height * 0.5;
@@ -1566,12 +2390,12 @@ export class Renderer {
         const fx = cx + Math.sin((time * 6 + k) * 1.7) * 5;
         ctx.globalAlpha = (1 - ph) * 0.85;
         ctx.fillStyle = k % 2 === 0 ? '#ff6b35' : '#ffd166';
-        ctx.fillRect(fx - 1.5, fy, 3, 4);
+        ctx.fillRect(Math.round(fx - 1.5), Math.round(fy), 3, 4);
       }
       ctx.globalAlpha = 1;
     }
     if (statuses.electrified > 0) {
-      ctx.strokeStyle = 'rgba(255, 232, 120, 0.9)';
+      ctx.strokeStyle = 'rgba(255, 232, 120, 0.92)';
       ctx.lineWidth = 1.2;
       for (let k = 0; k < 3; k++) {
         ctx.beginPath();
@@ -1579,7 +2403,7 @@ export class Renderer {
         let py2 = y;
         ctx.moveTo(px2, py2);
         for (let s = 0; s < 3; s++) {
-          px2 += (Math.random() - 0.5) * 8;
+          px2 += (Math.sin(time * 41 + k * 7 + s * 13) * 0.5) * 8;
           py2 += def.height / 3;
           ctx.lineTo(px2, py2);
         }
@@ -1589,7 +2413,7 @@ export class Renderer {
     if (statuses.corroded > 0) {
       for (let k = 0; k < 3; k++) {
         const ph = (time * 1.6 + k * 0.9) % 1;
-        ctx.globalAlpha = (1 - ph) * 0.7;
+        ctx.globalAlpha = (1 - ph) * 0.75;
         ctx.fillStyle = '#7cfc4f';
         ctx.beginPath();
         ctx.arc(cx + Math.sin(k * 2.1) * 8, cy + ph * 10, 1.5 + ph, 0, Math.PI * 2);
@@ -1597,9 +2421,8 @@ export class Renderer {
       }
       ctx.globalAlpha = 1;
     }
-    /* 冰缓：四角结霜。用短斜线而不是点 —— 霜是"结晶"不是"气泡"。 */
     if (statuses.chilled > 0) {
-      ctx.strokeStyle = 'rgba(165, 243, 252, 0.85)';
+      ctx.strokeStyle = 'rgba(165, 243, 252, 0.9)';
       ctx.lineWidth = 1;
       for (let k = 0; k < 4; k++) {
         const ax = x + (k % 2) * def.width;
@@ -1612,18 +2435,16 @@ export class Renderer {
         ctx.stroke();
       }
     }
-    /* 烫伤：向上飘的白汽，比燃烧更细、更慢。 */
     if (statuses.scalded > 0) {
       for (let k = 0; k < 3; k++) {
         const ph = (time * 1.1 + k * 0.45) % 1;
         ctx.globalAlpha = (1 - ph) * 0.55;
         ctx.fillStyle = '#e2e8f0';
-        ctx.fillRect(cx - 4 + k * 4 + Math.sin(ph * 6) * 2, y - ph * 12, 2, 3);
+        ctx.fillRect(Math.round(cx - 4 + k * 4 + Math.sin(ph * 6) * 2), Math.round(y - ph * 12), 2, 3);
       }
       ctx.globalAlpha = 1;
     }
     ctx.restore();
-    void cy;
   }
 
   private drawEnemy(
@@ -1639,30 +2460,36 @@ export class Renderer {
 
     const bodyColor = hitFlash > 0 ? '#ffffff' : def.color;
 
-    /* 矩阵敌人：优先走像素路径。Boss 保留程序化（它们有旋转环与跟踪瞳孔，
-       塞进字符矩阵会把动态全丢掉）。 */
     if (!PROCEDURAL_ENEMIES.has(def.kind)) {
       const sprite = enemySprite(def.kind);
       if (sprite) {
-        /* 地面投影：矩阵敌人也"站"在地上 */
         ctx.save();
-        ctx.globalAlpha = 0.32;
+        ctx.globalAlpha = 0.38;
         ctx.fillStyle = '#000000';
         ctx.beginPath();
-        ctx.ellipse(cx, y + def.height + 1, def.width * 0.45, 3, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, y + def.height + 1, def.width * 0.45, 2.5, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
         this.drawEnemySprite(ctx, enemy, sprite, time);
         this.drawEnemyStatusFx(ctx, enemy, time);
+        // 血条（仅受伤时或近距离显示清晰紧凑血条）
+        if (hp < maxHp) {
+          const barW = Math.max(def.width, 22);
+          const bx = Math.round(cx - barW * 0.5);
+          const by = Math.round(y - 7);
+          ctx.fillStyle = 'rgba(6, 8, 12, 0.85)';
+          ctx.fillRect(bx - 1, by - 1, barW + 2, 5);
+          ctx.fillStyle = '#ef4444';
+          ctx.fillRect(bx, by, Math.round(barW * Math.max(0, hp / maxHp)), 3);
+        }
         ctx.restore();
         return;
       }
     }
 
-    /* 地面投影：让敌人"站"在地上而不是浮着 */
     if (!def.isBoss) {
       ctx.save();
-      ctx.globalAlpha = 0.32;
+      ctx.globalAlpha = 0.35;
       ctx.fillStyle = '#000000';
       ctx.beginPath();
       ctx.ellipse(cx, y + def.height + 1, def.width * 0.45, 3, 0, 0, Math.PI * 2);
@@ -1670,192 +2497,37 @@ export class Renderer {
       ctx.restore();
     }
 
-    if (def.kind === 'slime') {
-      // Bouncy organic dome blob
-      const wobble = Math.sin(time * 8 + x * 0.1) * 1.5;
-      ctx.fillStyle = bodyColor;
-      ctx.beginPath();
-      ctx.moveTo(x, y + def.height);
-      ctx.quadraticCurveTo(x - wobble, y, cx, y - wobble);
-      ctx.quadraticCurveTo(x + def.width + wobble, y, x + def.width, y + def.height);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = '#14532d';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      // Angry eyes
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(cx - 5, cy - 1, 3, 3);
-      ctx.fillRect(cx + 2, cy - 1, 3, 3);
-      ctx.fillStyle = '#ef4444';
-      ctx.fillRect(cx - 4, cy, 1.5, 1.5);
-      ctx.fillRect(cx + 3, cy, 1.5, 1.5);
-    } else if (def.kind === 'turret') {
-      // Armored trapezoid base + rotating cannon barrel aimed at player
-      ctx.fillStyle = bodyColor;
-      ctx.beginPath();
-      ctx.moveTo(x + 4, y + 6);
-      ctx.lineTo(x + def.width - 4, y + 6);
-      ctx.lineTo(x + def.width, y + def.height);
-      ctx.lineTo(x, y + def.height);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = '#44403c';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      const angle = Math.atan2(
-        player.y + player.height * 0.5 - cy,
-        player.x + player.width * 0.5 - cx
-      );
-      ctx.save();
-      ctx.translate(cx, cy - 1);
-      ctx.rotate(angle);
-      ctx.fillStyle = '#57534e';
-      ctx.fillRect(0, -3, 15, 6);
-      ctx.fillStyle = '#f97316';
-      ctx.fillRect(12, -2, 4, 4);
-      ctx.restore();
-
-      ctx.fillStyle = def.accentColor;
-      ctx.beginPath();
-      ctx.arc(cx, cy - 1, 4, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (def.kind === 'wasp') {
-      // Flapping wings + striped insect body
-      const wingLift = Math.sin(time * 36) * 5;
-      ctx.fillStyle = 'rgba(224, 242, 254, 0.7)';
-      ctx.beginPath();
-      ctx.ellipse(cx - 5, y - 1 + wingLift * 0.3, 6, 3, -0.4, 0, Math.PI * 2);
-      ctx.ellipse(cx + 5, y - 1 - wingLift * 0.3, 6, 3, 0.4, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = bodyColor;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, def.width * 0.52, def.height * 0.45, 0, 0, Math.PI * 2);
-      ctx.fill();
-      // Yellow plasma stripe & stinger
-      ctx.fillStyle = def.accentColor;
-      ctx.fillRect(cx - 2, cy - 5, 4, 10);
-      ctx.fillStyle = '#ef4444';
-      ctx.fillRect(cx - 5, cy - 2, 2.5, 2.5);
-      ctx.fillRect(cx + 3, cy - 2, 2.5, 2.5);
-    } else if (def.kind === 'burrower') {
-      // 掘地蠕虫：地面阶段露出环节身体，地下阶段只留一道土痕
-      if (enemy.buried) {
-        ctx.fillStyle = 'rgba(120, 72, 30, 0.75)';
-        ctx.beginPath();
-        ctx.arc(cx, cy, def.width * 0.42, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(cx, cy, def.width * 0.42 + Math.sin(time * 12) * 2, 0, Math.PI * 2);
-        ctx.stroke();
-      } else {
-        for (let seg = 0; seg < 4; seg++) {
-          const t2 = seg / 3;
-          const sx = cx - def.width * 0.4 + def.width * 0.4 * t2;
-          const sy = cy + Math.sin(time * 9 + seg) * 2.4;
-          ctx.fillStyle = seg % 2 === 0 ? bodyColor : '#92400e';
-          ctx.beginPath();
-          ctx.arc(sx, sy, def.height * 0.46 - seg * 0.8, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.fillStyle = def.accentColor;
-        ctx.fillRect(cx + def.width * 0.3, cy - 2, 3, 3);
-      }
-    } else if (def.kind === 'bomber') {
-      // 酸爆菌：鼓胀的囊体，越接近自爆越亮
-      const charge = 1 - hp / maxHp;
-      const puff = 1 + Math.sin(time * 14) * 0.08 + charge * 0.18;
-      ctx.fillStyle = bodyColor;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, def.width * 0.5 * puff, def.height * 0.5 * puff, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = charge > 0.5 ? '#fef08a' : '#4d7c0f';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.fillStyle = charge > 0.5 ? '#fef08a' : '#365314';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 3 + charge * 3, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (def.kind === 'jumper') {
-      // 跳岩蛛：八足张开，起跳时收拢
-      const airborne = !enemy.hitFlash && time % 2 > 1.2;
-      ctx.strokeStyle = bodyColor;
-      ctx.lineWidth = 2;
-      for (let leg = 0; leg < 8; leg++) {
-        const a = (leg / 8) * Math.PI * 2 + Math.PI / 8;
-        const len = airborne ? def.width * 0.32 : def.width * 0.56;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len * 0.8);
-        ctx.stroke();
-      }
-      ctx.fillStyle = bodyColor;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, def.width * 0.34, def.height * 0.42, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = def.accentColor;
-      ctx.beginPath();
-      ctx.arc(cx - 4, cy - 2, 1.8, 0, Math.PI * 2);
-      ctx.arc(cx + 4, cy - 2, 1.8, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (def.kind === 'sentinel') {
-      // 镀膜哨兵：方头机体 + 一圈护盾环（护盾在时亮）
-      ctx.fillStyle = bodyColor;
-      ctx.beginPath();
-      ctx.roundRect(x + 2, y + 4, def.width - 4, def.height - 6, 4);
-      ctx.fill();
-      ctx.strokeStyle = '#0c4a6e';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.fillStyle = def.accentColor;
-      ctx.fillRect(cx - 5, y + 8, 10, 3);
-      if (enemy.shieldHp > 0) {
-        const r = def.width * 0.72 + Math.sin(time * 5) * 1.5;
-        ctx.strokeStyle = `rgba(125, 211, 252, ${0.35 + Math.sin(time * 6) * 0.18})`;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + (enemy.shieldHp / 35) * Math.PI * 2);
-        ctx.strokeStyle = '#38bdf8';
-        ctx.stroke();
-      }
-    } else if (def.kind === 'abyss') {
-      /* 深渊之眼：中央巨眼 + 三重旋转环 + 护盾六边形壳 */
+    if (def.kind === 'abyss') {
       const pulse2 = 1 + Math.sin(time * 3) * 0.05;
-      // 外层护盾六边形
       if (enemy.shieldHp > 0) {
-        ctx.strokeStyle = `rgba(240, 171, 252, ${0.3 + Math.sin(time * 5) * 0.15})`;
+        ctx.strokeStyle = `rgba(240, 171, 252, ${0.35 + Math.sin(time * 5) * 0.15})`;
         ctx.lineWidth = 2;
         for (let k = 0; k < 6; k++) {
           const a = (k / 6) * Math.PI * 2 + time * 0.4;
           const r0 = def.width * 0.78;
           const px0 = cx + Math.cos(a) * r0;
           const py0 = cy + Math.sin(a) * r0;
-          if (k === 0) ctx.beginPath(), ctx.moveTo(px0, py0);
-          else ctx.lineTo(px0, py0);
+          if (k === 0) {
+            ctx.beginPath();
+            ctx.moveTo(px0, py0);
+          } else {
+            ctx.lineTo(px0, py0);
+          }
         }
         ctx.closePath();
         ctx.stroke();
       }
-      // 三重环
       for (const [rad, spd, alpha] of [
         [0.62, 1.0, 0.85],
         [0.5, -1.6, 0.6],
         [0.38, 2.2, 0.45],
       ] as [number, number, number][]) {
         ctx.strokeStyle = `rgba(169, 123, 255, ${alpha})`;
-        ctx.lineWidth = rad > 0.5 ? 3 : 1.6;
+        ctx.lineWidth = rad > 0.5 ? 2.8 : 1.5;
         ctx.beginPath();
         ctx.ellipse(cx, cy, def.width * rad * pulse2, def.height * rad * 0.55, time * spd, 0, Math.PI * 2);
         ctx.stroke();
       }
-      // 眼球本体
       ctx.fillStyle = bodyColor;
       ctx.beginPath();
       ctx.arc(cx, cy, def.width * 0.3, 0, Math.PI * 2);
@@ -1864,7 +2536,6 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(cx, cy, def.width * 0.17, 0, Math.PI * 2);
       ctx.fill();
-      // 瞳孔跟随玩家
       const lookA = Math.atan2(player.y + player.height * 0.5 - cy, player.x + player.width * 0.5 - cx);
       ctx.fillStyle = '#0b0410';
       ctx.beginPath();
@@ -1872,14 +2543,14 @@ export class Renderer {
         cx + Math.cos(lookA) * def.width * 0.07,
         cy + Math.sin(lookA) * def.width * 0.07,
         def.width * 0.07,
-        0, Math.PI * 2
+        0,
+        Math.PI * 2
       );
       ctx.fill();
     } else if (def.isBoss) {
-      // Volcanic core Boss with orbiting magma ring
       if (phase === 2) {
-        ctx.strokeStyle = `rgba(250, 204, 21, ${0.45 + Math.sin(time * 14) * 0.3})`;
-        ctx.lineWidth = 4;
+        ctx.strokeStyle = `rgba(250, 204, 21, ${0.5 + Math.sin(time * 14) * 0.3})`;
+        ctx.lineWidth = 3.5;
         ctx.beginPath();
         ctx.arc(cx, cy, def.width * 0.72, 0, Math.PI * 2);
         ctx.stroke();
@@ -1901,69 +2572,20 @@ export class Renderer {
       ctx.stroke();
 
       ctx.fillStyle = '#fef08a';
-      ctx.fillRect(cx - 12, cy - 6, 8, 8);
-      ctx.fillRect(cx + 4, cy - 6, 8, 8);
+      ctx.fillRect(Math.round(cx - 12), Math.round(cy - 6), 8, 8);
+      ctx.fillRect(Math.round(cx + 4), Math.round(cy - 6), 8, 8);
     }
 
     this.drawStatusOutline(ctx, x, y, def.width, def.height, statuses);
 
-    // Hostile marker & HP bar for regular enemies
     if (!def.isBoss) {
-      const barW = Math.max(def.width, 24);
-      const bx = cx - barW * 0.5;
-      const by = y - 8;
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
-      ctx.fillRect(bx, by, barW, 4);
+      const barW = Math.max(def.width, 22);
+      const bx = Math.round(cx - barW * 0.5);
+      const by = Math.round(y - 7);
+      ctx.fillStyle = 'rgba(6, 8, 12, 0.85)';
+      ctx.fillRect(bx - 1, by - 1, barW + 2, 5);
       ctx.fillStyle = '#ef4444';
-      ctx.fillRect(bx, by, barW * Math.max(0, hp / maxHp), 4);
-    }
-    ctx.restore();
-  }
-
-  private drawPlayer(
-    ctx: CanvasRenderingContext2D,
-    player: RenderPlayer,
-    hurtFlash: number,
-    time: number
-  ): void {
-    const { x, y, width, height, aimAngle, weaponColor, weaponId, jetpackActive, invulnTimer, statuses } =
-      player;
-    ctx.save();
-
-    if (invulnTimer > 0 && Math.floor(time * 20) % 2 === 0) {
-      ctx.globalAlpha = 0.55;
-    }
-
-    // Jetpack flame
-    if (jetpackActive) {
-      ctx.fillStyle = '#f97316';
-      ctx.fillRect(x + 2, y + height, width - 4, 6 + Math.sin(time * 40) * 3);
-    }
-
-    // Body (flash bright red on hurt)
-    ctx.fillStyle = hurtFlash > 0.2 ? '#fca5a5' : '#e2e8f0';
-    ctx.fillRect(x, y, width, height);
-    ctx.fillStyle = hurtFlash > 0.2 ? '#ef4444' : '#6366f1';
-    ctx.fillRect(x + 2, y + 2, width - 4, height * 0.42);
-
-    this.drawStatusOutline(ctx, x, y, width, height, statuses);
-
-    // Aimed weapon: 像素外观（有贴图就用贴图，没有就退回色条）
-    const cx = x + width * 0.5;
-    const cy = y + height * 0.45;
-    ctx.translate(cx, cy);
-    ctx.rotate(aimAngle);
-    const sprite = WEAPON_SPRITES[weaponId] ?? null;
-    if (sprite) {
-      /* 枪口对准玩家中心：贴图【中心偏左】上移一点，
-         让握把落在手上、枪管指向准星。尺寸从矩阵推，不写死。 */
-      const mh2 = sprite.rows.length;
-      const mw2 = mh2 > 0 ? sprite.rows[0].length : 32;
-      const sc = 2;
-      drawWeaponSprite(ctx, sprite, -(mw2 * sc) * 0.36, -(mh2 * sc) * 0.5, sc);
-    } else {
-      ctx.fillStyle = weaponColor;
-      ctx.fillRect(2, -2.5, 14, 5);
+      ctx.fillRect(bx, by, Math.round(barW * Math.max(0, hp / maxHp)), 3);
     }
     ctx.restore();
   }
@@ -1986,14 +2608,14 @@ export class Renderer {
 
     if (color) {
       ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.strokeRect(x - 1, y - 1, w + 2, h + 2);
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(Math.round(x - 1), Math.round(y - 1), Math.round(w + 2), Math.round(h + 2));
     }
   }
 
   private drawProjectile(ctx: CanvasRenderingContext2D, proj: RenderProjectile): void {
     ctx.save();
-    const r = Math.max(3, Math.min(7, CELL_SIZE * 0.45 * proj.radius));
+    const r = Math.max(2.5, Math.min(6, CELL_SIZE * 0.42 * proj.radius));
     ctx.beginPath();
     ctx.arc(proj.x, proj.y, r, 0, Math.PI * 2);
     ctx.fillStyle = proj.color;
@@ -2006,27 +2628,24 @@ export class Renderer {
 
   private drawHealthOrb(ctx: CanvasRenderingContext2D, orb: HealthOrb, time: number): void {
     const pulse = 1 + Math.sin(time * 9 + orb.id) * 0.14;
-    const r = 6 * pulse;
+    const r = 5.5 * pulse;
     ctx.save();
-    // Outer green heal glow
     ctx.beginPath();
-    ctx.arc(orb.x, orb.y, r + 4, 0, Math.PI * 2);
+    ctx.arc(orb.x, orb.y, r + 3, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(74, 222, 128, 0.28)';
     ctx.fill();
 
-    // Core orb
     ctx.beginPath();
     ctx.arc(orb.x, orb.y, r, 0, Math.PI * 2);
     ctx.fillStyle = '#22c55e';
     ctx.fill();
-    ctx.strokeStyle = '#dcfce7';
+    ctx.strokeStyle = '#064e3b';
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Crisp white '+' symbol
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(orb.x - 3, orb.y - 1, 6, 2);
-    ctx.fillRect(orb.x - 1, orb.y - 3, 2, 6);
+    ctx.fillRect(Math.round(orb.x - 3), Math.round(orb.y - 1), 6, 2);
+    ctx.fillRect(Math.round(orb.x - 1), Math.round(orb.y - 3), 2, 6);
     ctx.restore();
   }
 
@@ -2044,36 +2663,275 @@ export class Renderer {
     if (Math.hypot(dx, dy) < 70) return;
 
     const angle = Math.atan2(dy, dx);
-    const dist = 28 + Math.sin(time * 8) * 3;
+    const dist = 26 + Math.sin(time * 8) * 3;
     ctx.save();
     ctx.translate(pcx + Math.cos(angle) * dist, pcy + Math.sin(angle) * dist);
     ctx.rotate(angle);
     ctx.fillStyle = '#38bdf8';
     ctx.beginPath();
-    ctx.moveTo(8, 0);
-    ctx.lineTo(-4, -5);
+    ctx.moveTo(7, 0);
+    ctx.lineTo(-4, -4.5);
     ctx.lineTo(-2, 0);
-    ctx.lineTo(-4, 5);
+    ctx.lineTo(-4, 4.5);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
   }
 
-  private drawCrosshair(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  /* ── 原生 HiDPI 交互标签（零模糊深底描边徽章） ─────────────────── */
+  private drawHiDpiBadges(ctx: CanvasRenderingContext2D, camX: number, camY: number): void {
+    if (this.pendingBadges.length === 0) return;
     ctx.save();
-    ctx.strokeStyle = 'rgba(248, 250, 252, 0.85)';
-    ctx.lineWidth = 1.5;
+    ctx.font = '600 12px "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif';
+    ctx.textBaseline = 'middle';
+
+    for (const b of this.pendingBadges) {
+      const sx = (b.wx - camX) * WORLD_ZOOM;
+      const sy = (b.wy - camY) * WORLD_ZOOM;
+      if (sx < -60 || sx > VIEWPORT_WIDTH + 60 || sy < -30 || sy > VIEWPORT_HEIGHT + 30) continue;
+
+      const keyW = ctx.measureText(b.keyText).width;
+      const labelW = ctx.measureText(b.label).width;
+      const gap = 7;
+      const padX = 7;
+      const bw = Math.round(padX * 2 + keyW + gap + labelW);
+      const bh = 21;
+      const bx = Math.round(sx - bw * 0.5);
+      const by = Math.round(sy - bh * 0.5);
+
+      ctx.fillStyle = 'rgba(8, 12, 20, 0.88)';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle = b.borderColor;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = b.keyColor;
+      ctx.fillText(b.keyText, bx + padX, by + bh * 0.5 + 0.5);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(b.label, bx + padX + keyW + gap, by + bh * 0.5 + 0.5);
+    }
+    ctx.restore();
+  }
+
+  private drawCrosshair(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    const cx = Math.round(x);
+    const cy = Math.round(y);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(8, 12, 20, 0.75)';
+    ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(x, y, 7, 0, Math.PI * 2);
-    ctx.moveTo(x - 11, y);
-    ctx.lineTo(x - 4, y);
-    ctx.moveTo(x + 4, y);
-    ctx.lineTo(x + 11, y);
-    ctx.moveTo(x, y - 11);
-    ctx.lineTo(x, y - 4);
-    ctx.moveTo(x, y + 4);
-    ctx.lineTo(x, y + 11);
+    ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+    ctx.moveTo(cx - 13, cy);
+    ctx.lineTo(cx - 5, cy);
+    ctx.moveTo(cx + 5, cy);
+    ctx.lineTo(cx + 13, cy);
+    ctx.moveTo(cx, cy - 13);
+    ctx.lineTo(cx, cy - 5);
+    ctx.moveTo(cx, cy + 5);
+    ctx.lineTo(cx, cy + 13);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.92)';
+    ctx.lineWidth = 1.5;
     ctx.stroke();
     ctx.restore();
+  }
+
+  /* ── 雷达小地图（原生 HiDPI 清晰绘制，视口框匹配 1.5× 镜头范围） ── */
+  private drawMinimap(ctx: CanvasRenderingContext2D, state: RenderState): void {
+    const mapW = 178;
+    const mapH = Math.round(mapW * (WORLD_HEIGHT / WORLD_WIDTH));
+    const mx = VIEWPORT_WIDTH - mapW - 12;
+    const my = 12;
+    const now = state.time;
+
+    const px = state.player.x + state.player.width * 0.5;
+    const py = state.player.y + state.player.height * 0.5;
+    const toMapX = (w: number) => mx + (w / WORLD_WIDTH) * mapW;
+    const toMapY = (w: number) => my + (w / WORLD_HEIGHT) * mapH;
+    const rangeOnMap = (this.RADAR_RANGE / WORLD_WIDTH) * mapW;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(mx, my, mapW, mapH, 6);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(8, 10, 14, 0.84)';
+    ctx.fillRect(mx, my, mapW, mapH);
+
+    const stepX = Math.max(2, Math.floor(state.world.width / 74));
+    const stepY = Math.max(2, Math.floor(state.world.height / 48));
+    const sx = mapW / state.world.width;
+    const sy = mapH / state.world.height;
+
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.36)';
+    for (let gy = 0; gy < state.world.height; gy += stepY) {
+      for (let gx = 0; gx < state.world.width; gx += stepX) {
+        if (state.world.isSolid(gx, gy)) {
+          ctx.fillRect(mx + gx * sx, my + gy * sy, Math.max(1.5, stepX * sx), Math.max(1.5, stepY * sy));
+        }
+      }
+    }
+
+    if (state.world.paidRoute && !state.world.isSubRegion) {
+      const route = state.world.paidRoute;
+      ctx.save();
+      ctx.beginPath();
+      ctx.setLineDash([3, 3]);
+      ctx.lineDashOffset = -(state.time * 18) % 6;
+      ctx.strokeStyle = 'rgba(61, 165, 255, 0.9)';
+      ctx.lineWidth = 1.4;
+      for (let i = 0; i < route.length; i++) {
+        const pt = route[i];
+        const x = mx + ((pt.x * CELL_SIZE) / WORLD_WIDTH) * mapW;
+        const y = my + ((pt.y * CELL_SIZE) / WORLD_HEIGHT) * mapH;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      const end = route[route.length - 1];
+      const ex = mx + ((end.x * CELL_SIZE) / WORLD_WIDTH) * mapW;
+      const ey = my + ((end.y * CELL_SIZE) / WORLD_HEIGHT) * mapH;
+      const pulse = 3 + (Math.sin(state.time * 3) * 0.5 + 0.5) * 4;
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(61, 165, 255, 0.75)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(ex, ey, pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Zoomed viewport rectangle
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.62)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(
+      mx + (state.camera.x / WORLD_WIDTH) * mapW,
+      my + (state.camera.y / WORLD_HEIGHT) * mapH,
+      (WORLD_VIEW_WIDTH / WORLD_WIDTH) * mapW,
+      (WORLD_VIEW_HEIGHT / WORLD_HEIGHT) * mapH
+    );
+
+    if (!state.world.isSubRegion) {
+      const portal = state.world.gridToWorldCenter(state.world.portalCell.x, state.world.portalCell.y);
+      ctx.fillStyle = state.portalUnlocked ? '#38bdf8' : '#64748b';
+      ctx.fillRect(mx + (portal.x / WORLD_WIDTH) * mapW - 2, my + (portal.y / WORLD_HEIGHT) * mapH - 2, 4, 4);
+    }
+    const vault = state.world.gridToWorldCenter(state.world.vaultEntryCell.x, state.world.vaultEntryCell.y);
+    ctx.fillStyle = state.world.isSubRegion ? '#38bdf8' : '#f59e0b';
+    ctx.fillRect(mx + (vault.x / WORLD_WIDTH) * mapW - 2, my + (vault.y / WORLD_HEIGHT) * mapH - 2, 4, 4);
+
+    ctx.fillStyle = '#facc15';
+    for (const p of state.props) {
+      if (p.kind === 'chest' && !p.opened) {
+        ctx.fillRect(mx + (p.x / WORLD_WIDTH) * mapW - 1.5, my + (p.y / WORLD_HEIGHT) * mapH - 1.5, 3, 3);
+      }
+    }
+
+    const sweepAngle = (now * 1.55) % (Math.PI * 2);
+    for (const e of state.enemies) {
+      const ex = e.x + e.def.width * 0.5;
+      const ey = e.y + e.def.height * 0.5;
+      if (Math.hypot(ex - px, ey - py) > this.RADAR_RANGE) continue;
+      const bearing = Math.atan2(ey - py, ex - px);
+      const delta = (sweepAngle - bearing + Math.PI * 2) % (Math.PI * 2);
+      if (delta < 0.35) this.radarSeen.set(e.id, now);
+    }
+    for (const e of state.enemies) {
+      const last = this.radarSeen.get(e.id);
+      if (last === undefined) continue;
+      const age = now - last;
+      if (age > this.RADAR_DECAY) {
+        this.radarSeen.delete(e.id);
+        continue;
+      }
+      const alpha = 0.25 + 0.75 * (1 - age / this.RADAR_DECAY);
+      const cx = toMapX(e.x + e.def.width * 0.5);
+      const cy = toMapY(e.y + e.def.height * 0.5);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = e.def.isBoss ? '#ff4d5a' : '#ef4444';
+      ctx.beginPath();
+      ctx.arc(cx, cy, e.def.isBoss ? 3.4 : 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      if (age < 0.35) {
+        ctx.globalAlpha = (1 - age / 0.35) * 0.7;
+        ctx.strokeStyle = '#ff4d5a';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 2 + (age / 0.35) * 7, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    const pmx = toMapX(px);
+    const pmy = toMapY(py);
+    ctx.fillStyle = '#e8eef2';
+    ctx.beginPath();
+    ctx.arc(pmx, pmy, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalCompositeOperation = 'lighter';
+    for (let k = 0; k < 3; k++) {
+      const a0 = sweepAngle - 0.16 * (k + 1);
+      ctx.beginPath();
+      ctx.moveTo(pmx, pmy);
+      ctx.arc(pmx, pmy, rangeOnMap, a0 - 0.16, a0);
+      ctx.closePath();
+      ctx.fillStyle = `rgba(255, 176, 46, ${0.3 - k * 0.085})`;
+      ctx.fill();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+
+    ctx.strokeStyle = 'rgba(255, 176, 46, 0.24)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 4]);
+    for (const ratio of [0.34, 0.67, 1]) {
+      ctx.beginPath();
+      ctx.arc(pmx, pmy, rangeOnMap * ratio, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // Border + corner ticks + labels
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(mx, my, mapW, mapH, 6);
+    ctx.strokeStyle = 'rgba(255, 176, 46, 0.42)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 176, 46, 0.85)';
+    ctx.lineWidth = 1.6;
+    const L = 9;
+    for (const [cx, cy, dx, dy] of [
+      [mx + 2, my + 2, 1, 1],
+      [mx + mapW - 2, my + 2, -1, 1],
+      [mx + 2, my + mapH - 2, 1, -1],
+      [mx + mapW - 2, my + mapH - 2, -1, -1],
+    ] as [number, number, number, number][]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + dx * L, cy);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx, cy + dy * L);
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(255, 176, 46, 0.82)';
+    ctx.font = 'bold 9px ui-monospace, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('RADAR', mx + 6, my + mapH + 12);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(182, 198, 210, 0.85)';
+    ctx.fillText(`${Math.round(this.RADAR_RANGE)}u`, mx + mapW - 6, my + mapH + 12);
+    ctx.restore();
+  }
+
+  private hexToRgb(hex: string, fallback: readonly [number, number, number]): readonly [number, number, number] {
+    if (!hex || hex[0] !== '#' || hex.length < 7) return fallback;
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return fallback;
+    return [r, g, b];
   }
 }

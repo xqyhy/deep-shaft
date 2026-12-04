@@ -139,6 +139,37 @@ export default function App() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    /* 精确适配容器尺寸与物理 devicePixelRatio：
+       观测父容器而非 canvas 本身，杜绝 ResizeObserver 抖动；
+       让画布后端像素与屏幕物理像素 1:1 对齐，彻底根除 CSS 非整数缩放发糊。 */
+    const parent = canvas.parentElement;
+    const syncCanvasSize = () => {
+      const availW = parent ? Math.max(320, parent.clientWidth - 12) : VIEWPORT_WIDTH;
+      const availH = parent ? Math.max(200, parent.clientHeight - 12) : VIEWPORT_HEIGHT;
+      const ratio = VIEWPORT_WIDTH / VIEWPORT_HEIGHT;
+      let fitW = availW;
+      let fitH = fitW / ratio;
+      if (fitH > availH) {
+        fitH = availH;
+        fitW = fitH * ratio;
+      }
+      const cssW = Math.max(320, Math.floor(fitW));
+      const cssH = Math.max(200, Math.floor(fitH));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const backW = Math.round(cssW * dpr);
+      const backH = Math.round(cssH * dpr);
+      canvas.style.width = `${cssW}px`;
+      canvas.style.height = `${cssH}px`;
+      if (canvas.width !== backW || canvas.height !== backH) {
+        canvas.width = backW;
+        canvas.height = backH;
+      }
+    };
+    syncCanvasSize();
+    const ro = typeof ResizeObserver !== 'undefined' && parent ? new ResizeObserver(syncCanvasSize) : null;
+    if (ro && parent) ro.observe(parent);
+    window.addEventListener('resize', syncCanvasSize);
+
     let rafId = 0;
     let lastTs = performance.now();
 
@@ -245,6 +276,8 @@ export default function App() {
 
     return () => {
       cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', syncCanvasSize);
       engine.resetInputs();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
